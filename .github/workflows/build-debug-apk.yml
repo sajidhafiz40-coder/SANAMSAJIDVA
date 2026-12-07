@@ -1,0 +1,55 @@
+# GitHub Actions workflow for Sanam Sajid AI Voice Assistant (SANAMSAJIDVA)
+# Target file path: .github/workflows/build-debug-apk.yml
+
+name: Build Debug APK - Sanam Sajid AI Voice Assistant
+
+on:
+  # Trigger automatically on pushes to the main branch
+  push:
+    branches:
+      - main
+  # Allow manual runs from the GitHub Actions tab ("Run workflow" button)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-debug-apk:
+    name: Build Android Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. Check out the repository contents
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Set up JDK 17 (Eclipse Temurin) required for modern Android Gradle builds
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # 3. Display repository root contents for visibility during workflow runs
+      - name: Inspect project structure
+        run: ls -la
+
+      # 4. Run the debug APK build only if the Gradle wrapper exists in the repo
+      - name: Build debug APK
+        run: |
+          if [ -f "./gradlew" ]; then
+            echo "Gradle wrapper found. Building debug APK..."
+            chmod +x ./gradlew && ./gradlew assembleDebug
+          else
+            echo "Gradle wrapper (./gradlew) not found yet. Skipping Android build."
+          fi
+
+      # 5. Upload built debug APK(s) as an artifact when previous steps succeed
+      - name: Upload debug APK artifact
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sanam-sajid-ai-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: ignore
