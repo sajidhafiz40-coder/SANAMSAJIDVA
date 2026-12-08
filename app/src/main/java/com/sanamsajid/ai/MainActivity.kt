@@ -73,11 +73,17 @@ fun SanamAssistantScreen() {
     val voiceController = remember { VoiceController(context) }
     val speaker = remember { SanamSpeaker(context) }
     val commandParser = remember { AppCommandParser() }
-    val appController = remember { AppController(context) }
 
     val voiceState by voiceController.uiState.collectAsState()
     val isSpeaking by speaker.isSpeaking.collectAsState()
     val isAccessibilityConnected by SanamAccessibilityService.isConnected.collectAsState()
+
+    val activeBridge = remember(isAccessibilityConnected) {
+        if (isAccessibilityConnected) SanamAccessibilityService.instance else null
+    }
+    val appController = remember(context, activeBridge) {
+        AppController(context, activeBridge)
+    }
 
     var replyText by remember { mutableStateOf(GREETING_TEXT) }
     var lastHandledUtterance by remember { mutableStateOf("") }
@@ -108,12 +114,6 @@ fun SanamAssistantScreen() {
         }
     }
 
-    // SanamAccessibilityService کا کنیکشن AppController کے ساتھ جوڑنا
-    LaunchedEffect(isAccessibilityConnected) {
-        val serviceInstance = if (isAccessibilityConnected) SanamAccessibilityService.instance else null
-        appController.setGlobalControlBridge(serviceInstance)
-    }
-
     // جب صنم بولے تو مائیک کو عارضی طور پر روکنا اور بولنے کے بعد بحال کرنا
     LaunchedEffect(isSpeaking) {
         voiceController.setPausedForSpeech(isSpeaking)
@@ -139,7 +139,6 @@ fun SanamAssistantScreen() {
 
     DisposableEffect(Unit) {
         onDispose {
-            appController.setGlobalControlBridge(null)
             voiceController.release()
             speaker.release()
         }
