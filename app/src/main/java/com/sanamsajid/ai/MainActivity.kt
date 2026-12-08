@@ -1,8 +1,11 @@
 package com.sanamsajid.ai
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -76,6 +79,11 @@ fun SanamAssistantScreen() {
 
     var replyText by remember { mutableStateOf(GREETING_TEXT) }
     var lastHandledUtterance by remember { mutableStateOf("") }
+    var autoListenEnabled by remember { mutableStateOf(false) }
+    var selectedLanguageTag by remember { mutableStateOf("ur-PK") }
+    var showMenuDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+
     var hasMicPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
@@ -89,12 +97,18 @@ fun SanamAssistantScreen() {
         hasMicPermission = granted
         if (granted) {
             speaker.stop()
-            voiceController.startListening("ur-PK")
+            voiceController.setAutoRestart(autoListenEnabled)
+            voiceController.startListening(selectedLanguageTag)
         } else {
             val deniedMsg = "$ADDRESS_PHRASE, awaaz sunne ke liye microphone permission zaroori hai."
             replyText = deniedMsg
             voiceController.setStatusNote("Microphone permission denied")
         }
+    }
+
+    // جب صنم بولے تو مائیک کو عارضی طور پر روکنا اور بولنے کے بعد بحال کرنا
+    LaunchedEffect(isSpeaking) {
+        voiceController.setPausedForSpeech(isSpeaking)
     }
 
     LaunchedEffect(voiceState.recognizedText, voiceState.isListening) {
@@ -124,12 +138,14 @@ fun SanamAssistantScreen() {
 
     fun toggleListening() {
         if (voiceState.isListening) {
-            voiceController.stopListening(keepText = true)
+            voiceController.stopListening(keepText = true, disableAutoRestart = true)
+            autoListenEnabled = false
             return
         }
         speaker.stop()
         if (hasMicPermission) {
-            voiceController.startListening("ur-PK")
+            voiceController.setAutoRestart(autoListenEnabled)
+            voiceController.startListening(selectedLanguageTag)
         } else {
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -179,7 +195,7 @@ fun SanamAssistantScreen() {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { }) {
+                IconButton(onClick = { showMenuDialog = true }) {
                     Icon(
                         imageVector = Icons.Rounded.Menu,
                         contentDescription = "Menu",
@@ -214,6 +230,7 @@ fun SanamAssistantScreen() {
                             text = when {
                                 voiceState.isListening -> "Listening..."
                                 isSpeaking -> "Speaking..."
+                                autoListenEnabled -> "Auto-Listen On"
                                 else -> "Assistant Active"
                             },
                             fontSize = 11.sp,
@@ -223,7 +240,7 @@ fun SanamAssistantScreen() {
                     }
                 }
 
-                IconButton(onClick = { }) {
+                IconButton(onClick = { showSettingsDialog = true }) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
                         contentDescription = "Settings",
@@ -339,12 +356,12 @@ fun SanamAssistantScreen() {
                         .clip(CircleShape)
                         .background(Color(0xFF120C2E))
                         .border(1.dp, Color(0xFF334155), CircleShape)
-                        .clickable { },
+                        .clickable { showMenuDialog = true },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Email,
-                        contentDescription = "Chat Mode",
+                        contentDescription = "Assistant Info",
                         tint = Color(0xFFE2E8F0)
                     )
                 }
@@ -398,5 +415,88 @@ fun SanamAssistantScreen() {
                 }
             }
         }
+    }
+
+    if (showMenuDialog) {
+        AlertDialog(
+            onDismissRequest = { showMenuDialog = false },
+            containerColor = Color(0xFF110C2A),
+            titleContentColor = goldText,
+            textContentColor = Color(0xFFE2E8F0),
+            title = { Text("Sanam Sajid AI — Menu") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "$ADDRESS_PHRASE, yahan se aap auto-listen toggle kar sakte hain.",
+                        fontSize = 13.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Auto-Restart Mic", fontSize = 14.sp)
+                        Switch(
+                            checked = autoListenEnabled,
+                            onCheckedChange = { enabled ->
+                                autoListenEnabled = enabled
+                                voiceController.setAutoRestart(enabled)
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMenuDialog = false }) {
+                    Text("Close", color = neonCyan)
+                }
+            }
+        )
+    }
+
+    if (showSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSettingsDialog = false },
+            containerColor = Color(0xFF110C2A),
+            titleContentColor = goldText,
+            textContentColor = Color(0xFFE2E8F0),
+            title = { Text("Voice & App Settings") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Mic Permission: ${if (hasMicPermission) "Granted" else "Not Granted"}",
+                        fontSize = 13.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = selectedLanguageTag == "ur-PK",
+                            onClick = { selectedLanguageTag = "ur-PK" },
+                            label = { Text("Urdu (ur-PK)") }
+                        )
+                        FilterChip(
+                            selected = selectedLanguageTag == "en-US",
+                            onClick = { selectedLanguageTag = "en-US" },
+                            label = { Text("English") }
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", context.packageName, null)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        }
+                    ) {
+                        Text("Open App Info Settings", color = neonCyan)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSettingsDialog = false }) {
+                    Text("Done", color = neonCyan)
+                }
+            }
+        )
     }
 }
