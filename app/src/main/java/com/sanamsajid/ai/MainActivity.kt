@@ -13,11 +13,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Chat
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -65,7 +65,6 @@ fun SanamAssistantScreen() {
         label = "ringScale"
     )
 
-    // تصویر کے گہرے نیوی و پرپل رنگوں سے ہم آہنگ پس منظر
     val screenBg = Brush.verticalGradient(
         colors = listOf(
             Color(0xFF0A071E),
@@ -99,7 +98,7 @@ fun SanamAssistantScreen() {
             ) {
                 IconButton(onClick = { }) {
                     Icon(
-                        imageVector = Icons.Default.Menu,
+                        imageVector = Icons.Rounded.Menu,
                         contentDescription = "Menu",
                         tint = Color(0xFFE2E8F0)
                     )
@@ -139,7 +138,7 @@ fun SanamAssistantScreen() {
 
                 IconButton(onClick = { }) {
                     Icon(
-                        imageVector = Icons.Default.Settings,
+                        imageVector = Icons.Rounded.Settings,
                         contentDescription = "Settings",
                         tint = Color(0xFFE2E8F0)
                     )
@@ -179,7 +178,6 @@ fun SanamAssistantScreen() {
                         contentScale = ContentScale.Crop
                     )
 
-                    // نچلے حصے کو پس منظر سے ملانے کے لیے ہلکا فیڈ
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -212,7 +210,7 @@ fun SanamAssistantScreen() {
                 )
             }
 
-            // وائس ویو بار
+            // وائس اسٹیٹس بار
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -224,11 +222,11 @@ fun SanamAssistantScreen() {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
-                Icon(
-                    imageVector = Icons.Default.GraphicEq,
-                    contentDescription = "Voice Wave",
-                    tint = if (isListening) neonCyan else neonPurple,
-                    modifier = Modifier.size(28.dp)
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(if (isListening) neonCyan else neonPurple)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
@@ -256,7 +254,7 @@ fun SanamAssistantScreen() {
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Chat,
+                        imageVector = Icons.Rounded.Email,
                         contentDescription = "Chat Mode",
                         tint = Color(0xFFE2E8F0)
                     )
@@ -281,20 +279,12 @@ fun SanamAssistantScreen() {
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.Mic,
-                                contentDescription = "Mic",
-                                tint = Color.White
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = if (isListening) "Listening..." else "Tap to Speak",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                        }
+                        Text(
+                            text = if (isListening) "Listening..." else "Tap to Speak",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
                     }
                 }
 
@@ -308,7 +298,7 @@ fun SanamAssistantScreen() {
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.GraphicEq,
+                        imageVector = Icons.Rounded.Notifications,
                         contentDescription = "Voice Settings",
                         tint = Color(0xFFE2E8F0)
                     )
