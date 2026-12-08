@@ -3,6 +3,7 @@ package com.sanamsajid.ai.voice
 import android.content.Context
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,7 +21,7 @@ class SanamSpeaker(context: Context) {
     private val tts: TextToSpeech = TextToSpeech(appContext) { status ->
         if (status == TextToSpeech.SUCCESS) {
             isReady = true
-            applyLocale("en-US")
+            configureVoiceProfile("hi-IN")
         }
     }.apply {
         setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -39,33 +40,91 @@ class SanamSpeaker(context: Context) {
         })
     }
 
-    private fun applyLocale(preferredTag: String): Boolean {
-        val candidates = listOf(
+    private fun configureVoiceProfile(preferredTag: String): Boolean {
+        val candidateLocales = listOf(
             Locale.forLanguageTag(preferredTag),
             Locale.forLanguageTag("hi-IN"),
+            Locale.forLanguageTag("en-IN"),
             Locale.US,
             Locale.getDefault()
-        )
-        for (locale in candidates) {
-            val result = tts.isLanguageAvailable(locale)
-            if (result == TextToSpeech.LANG_AVAILABLE ||
-                result == TextToSpeech.LANG_COUNTRY_AVAILABLE ||
-                result == TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE
+        ).distinctBy { it.toLanguageTag() }
+
+        for (locale in candidateLocales) {
+            val availability = tts.isLanguageAvailable(locale)
+            if (availability == TextToSpeech.LANG_AVAILABLE ||
+                availability == TextToSpeech.LANG_COUNTRY_AVAILABLE ||
+                availability == TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE
             ) {
-                tts.language = locale
+                val bestVoice = selectBestVoiceFor(locale)
+                if (bestVoice != null) {
+                    tts.voice = bestVoice
+                } else {
+                    tts.language = locale
+                }
+
+                // صاف اور فطری لہجے کے لیے رفتار اور پچ کا متوازن انتخاب
+                tts.setSpeechRate(1.05f)
+                tts.setPitch(1.04f)
                 return true
             }
         }
         return false
     }
 
-    fun speak(text: String, preferredTag: String = "en-US") {
-        val cleanText = text.trim()
-        if (cleanText.isEmpty() || !isReady) return
+    private fun selectBestVoiceFor(targetLocale: Locale): Voice? {
+        val voices = try {
+            tts.voices ?: emptySet()
+        } catch (_: Exception) {
+            emptySet()
+        }
 
-        applyLocale(preferredTag)
+        val matchingVoices = voices.filter { voice ->
+            voice.locale.language.equals(targetLocale.language, ignoreCase = true)
+        }
+
+        if (matchingVoices.isEmpty()) return null
+
+        // ترجیح: آف لائن/لوکل دستیاب وائس جو نیٹ ورک پر مکمل منحصر نہ ہو
+        return matchingVoices.sortedWith(
+            compareBy<Voice> { it.isNetworkConnectionRequired }
+                .thenByDescending { it.locale.country.equals(targetLocale.country, ignoreCase = true) }
+                .thenBy { it.quality }
+        ).firstOrNull()
+    }
+
+    private fun prepareNaturalRomanUrdu(rawText: String): String {
+        var text = rawText.trim()
+        if (text.isEmpty()) return ""
+
+        // غیر ضروری رموزِ اوقاف کی صفائی تاکہ جملہ رواں پڑھا جائے
+        text = text
+            .replace(Regex("[*_`~#]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        // رومن اردو کے چند عام الفاظ کو زیادہ واضح صوتی ادائیگی کے لیے ہموار کرنا
+        val replacements = listOf(
+            Regex("\\bAssalam-o-Alaikum\\b", RegexOption.IGNORE_CASE) to "Assalamu alaikum",
+            Regex("\\bmain\\b", RegexOption.IGNORE_CASE) to "main",
+            Regex("\\bhoon\\b", RegexOption.IGNORE_CASE) to "hoon",
+            Regex("\\bkaroon gi\\b", RegexOption.IGNORE_CASE) to "karoongi",
+            Regex("\\bkaroon\\b", RegexOption.IGNORE_CASE) to "karoon"
+        )
+
+        for ((pattern, replacement) in replacements) {
+            text = text.replace(pattern, replacement)
+        }
+
+        return text
+    }
+
+    fun speak(text: String, preferredTag: String = "hi-IN") {
+        val preparedText = prepareNaturalRomanUrdu(text)
+        if (preparedText.isEmpty() || !isReady) return
+
+        configureVoiceProfile(preferredTag)
         val utteranceId = UUID.randomUUID().toString()
-        tts.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        tts.speak(preparedText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
     }
 
     fun stop() {
