@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.sanamsajid.ai.accessibility.SanamAccessibilityService
 import com.sanamsajid.ai.apps.AppCommandParser
 import com.sanamsajid.ai.apps.AppController
 import com.sanamsajid.ai.voice.SanamSpeaker
@@ -76,6 +77,7 @@ fun SanamAssistantScreen() {
 
     val voiceState by voiceController.uiState.collectAsState()
     val isSpeaking by speaker.isSpeaking.collectAsState()
+    val isAccessibilityConnected by SanamAccessibilityService.isConnected.collectAsState()
 
     var replyText by remember { mutableStateOf(GREETING_TEXT) }
     var lastHandledUtterance by remember { mutableStateOf("") }
@@ -106,6 +108,12 @@ fun SanamAssistantScreen() {
         }
     }
 
+    // SanamAccessibilityService کا کنیکشن AppController کے ساتھ جوڑنا
+    LaunchedEffect(isAccessibilityConnected) {
+        val serviceInstance = if (isAccessibilityConnected) SanamAccessibilityService.instance else null
+        appController.setGlobalControlBridge(serviceInstance)
+    }
+
     // جب صنم بولے تو مائیک کو عارضی طور پر روکنا اور بولنے کے بعد بحال کرنا
     LaunchedEffect(isSpeaking) {
         voiceController.setPausedForSpeech(isSpeaking)
@@ -131,6 +139,7 @@ fun SanamAssistantScreen() {
 
     DisposableEffect(Unit) {
         onDispose {
+            appController.setGlobalControlBridge(null)
             voiceController.release()
             speaker.release()
         }
@@ -430,6 +439,10 @@ fun SanamAssistantScreen() {
                         text = "$ADDRESS_PHRASE, yahan se aap auto-listen toggle kar sakte hain.",
                         fontSize = 13.sp
                     )
+                    Text(
+                        text = "Accessibility Service: ${if (isAccessibilityConnected) "Connected" else "Not Connected"}",
+                        fontSize = 13.sp
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -467,6 +480,10 @@ fun SanamAssistantScreen() {
                         text = "Mic Permission: ${if (hasMicPermission) "Granted" else "Not Granted"}",
                         fontSize = 13.sp
                     )
+                    Text(
+                        text = "Accessibility: ${if (isAccessibilityConnected) "Enabled" else "Disabled"}",
+                        fontSize = 13.sp
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = selectedLanguageTag == "ur-PK",
@@ -478,6 +495,16 @@ fun SanamAssistantScreen() {
                             onClick = { selectedLanguageTag = "en-US" },
                             label = { Text("English") }
                         )
+                    }
+                    TextButton(
+                        onClick = {
+                            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        }
+                    ) {
+                        Text("Open Accessibility Settings", color = neonCyan)
                     }
                     TextButton(
                         onClick = {
