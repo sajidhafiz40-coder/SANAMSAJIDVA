@@ -37,8 +37,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.sanamsajid.ai.apps.AppCommandParser
+import com.sanamsajid.ai.apps.AppController
 import com.sanamsajid.ai.voice.SanamSpeaker
 import com.sanamsajid.ai.voice.VoiceController
+
+private const val GREETING_TEXT = "Assalam-o-Alaikum Sajid, aap ki Sanam hazir hai."
+private const val ADDRESS_PHRASE = "Mere Sajid"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,11 +68,14 @@ fun SanamAssistantScreen() {
 
     val voiceController = remember { VoiceController(context) }
     val speaker = remember { SanamSpeaker(context) }
+    val commandParser = remember { AppCommandParser() }
+    val appController = remember { AppController(context) }
 
     val voiceState by voiceController.uiState.collectAsState()
     val isSpeaking by speaker.isSpeaking.collectAsState()
 
-    var replyText by remember { mutableStateOf("Assalam-o-Alaikum Sajid bhai, main tayar hoon.") }
+    var replyText by remember { mutableStateOf(GREETING_TEXT) }
+    var lastHandledUtterance by remember { mutableStateOf("") }
     var hasMicPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
@@ -83,17 +91,27 @@ fun SanamAssistantScreen() {
             speaker.stop()
             voiceController.startListening("ur-PK")
         } else {
-            replyText = "Awaaz sunne ke liye microphone permission zaroori hai."
+            val deniedMsg = "$ADDRESS_PHRASE, awaaz sunne ke liye microphone permission zaroori hai."
+            replyText = deniedMsg
             voiceController.setStatusNote("Microphone permission denied")
         }
     }
 
     LaunchedEffect(voiceState.recognizedText, voiceState.isListening) {
-        if (!voiceState.isListening && voiceState.recognizedText.isNotBlank()) {
-            val heard = voiceState.recognizedText
-            val response = "Aap ne kaha: $heard. Agle marhale mein main is command par amal karoon gi."
+        val heard = voiceState.recognizedText.trim()
+        if (!voiceState.isListening && heard.isNotBlank() && heard != lastHandledUtterance) {
+            lastHandledUtterance = heard
+            val parsedCommand = commandParser.parse(heard)
+            val commandResult = appController.execute(parsedCommand)
+
+            val response = if (commandResult != null) {
+                commandResult.spokenReply
+            } else {
+                "$ADDRESS_PHRASE, aap ne kaha: $heard."
+            }
+
             replyText = response
-            speaker.speak(response, "en-US")
+            speaker.speak(response, "hi-IN")
         }
     }
 
