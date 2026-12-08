@@ -1,9 +1,13 @@
 package com.sanamsajid.ai
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -16,7 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,11 +30,15 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.sanamsajid.ai.voice.SanamSpeaker
+import com.sanamsajid.ai.voice.VoiceController
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -52,12 +59,70 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun SanamAssistantScreen() {
-    var isListening by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    val voiceController = remember { VoiceController(context) }
+    val speaker = remember { SanamSpeaker(context) }
+
+    val voiceState by voiceController.uiState.collectAsState()
+    val isSpeaking by speaker.isSpeaking.collectAsState()
+
+    var replyText by remember { mutableStateOf("Assalam-o-Alaikum Sajid bhai, main tayar hoon.") }
+    var hasMicPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasMicPermission = granted
+        if (granted) {
+            speaker.stop()
+            voiceController.startListening("ur-PK")
+        } else {
+            replyText = "Awaaz sunne ke liye microphone permission zaroori hai."
+            voiceController.setStatusNote("Microphone permission denied")
+        }
+    }
+
+    LaunchedEffect(voiceState.recognizedText, voiceState.isListening) {
+        if (!voiceState.isListening && voiceState.recognizedText.isNotBlank()) {
+            val heard = voiceState.recognizedText
+            val response = "Aap ne kaha: $heard. Agle marhale mein main is command par amal karoon gi."
+            replyText = response
+            speaker.speak(response, "en-US")
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            voiceController.release()
+            speaker.release()
+        }
+    }
+
+    fun toggleListening() {
+        if (voiceState.isListening) {
+            voiceController.stopListening(keepText = true)
+            return
+        }
+        speaker.stop()
+        if (hasMicPermission) {
+            voiceController.startListening("ur-PK")
+        } else {
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val isActive = voiceState.isListening || isSpeaking
 
     val infiniteTransition = rememberInfiniteTransition(label = "avatarPulse")
     val ringScale by infiniteTransition.animateFloat(
         initialValue = 1.0f,
-        targetValue = if (isListening) 1.12f else 1.04f,
+        targetValue = if (isActive) 1.12f else 1.04f,
         animationSpec = infiniteRepeatable(
             animation = tween(1300, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
@@ -128,7 +193,11 @@ fun SanamAssistantScreen() {
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isListening) "Listening..." else "Assistant Active",
+                            text = when {
+                                voiceState.isListening -> "Listening..."
+                                isSpeaking -> "Speaking..."
+                                else -> "Assistant Active"
+                            },
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             color = Color(0xFF4ADE80)
@@ -145,14 +214,14 @@ fun SanamAssistantScreen() {
                 }
             }
 
-            // مرکزی اوتار (بیک گراؤنڈ میں گھلا ہوا گول نیون فریم)
+            // مرکزی اوتار
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.size(295.dp)
+                modifier = Modifier.size(275.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(286.dp)
+                        .size(266.dp)
                         .scale(ringScale)
                         .border(
                             width = 2.5.dp,
@@ -165,7 +234,7 @@ fun SanamAssistantScreen() {
 
                 Box(
                     modifier = Modifier
-                        .size(264.dp)
+                        .size(244.dp)
                         .clip(CircleShape)
                         .background(Color(0xFF09061A))
                         .border(1.dp, neonCyan.copy(alpha = 0.35f), CircleShape),
@@ -192,25 +261,26 @@ fun SanamAssistantScreen() {
                 }
             }
 
-            // عنوان اور اسٹیٹس ٹیکسٹ
+            // عنوان اور جواب/اسٹیٹس ٹیکسٹ
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = "Sanam Sajid AI",
-                    fontSize = 27.sp,
+                    fontSize = 26.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = goldText,
                     textAlign = TextAlign.Center
                 )
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = if (isListening) "Sun rahi hoon, boliye..." else "Your Smart Voice Assistant",
-                    fontSize = 14.sp,
-                    color = Color(0xFF94A3B8),
-                    textAlign = TextAlign.Center
+                    text = voiceState.errorMessage ?: replyText,
+                    fontSize = 13.sp,
+                    color = if (voiceState.errorMessage != null) Color(0xFFFCA5A5) else Color(0xFFCBD5E1),
+                    textAlign = TextAlign.Center,
+                    maxLines = 3
                 )
             }
 
-            // وائس اسٹیٹس بار
+            // وائس / سنی گئی بات کی پٹی
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -226,13 +296,14 @@ fun SanamAssistantScreen() {
                     modifier = Modifier
                         .size(10.dp)
                         .clip(CircleShape)
-                        .background(if (isListening) neonCyan else neonPurple)
+                        .background(if (isActive) neonCyan else neonPurple)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = if (isListening) "Voice active — tap to stop" else "Tap mic below to speak",
+                    text = voiceState.statusMessage,
                     fontSize = 13.sp,
-                    color = Color(0xFFCBD5E1)
+                    color = Color(0xFFCBD5E1),
+                    maxLines = 1
                 )
             }
 
@@ -261,7 +332,7 @@ fun SanamAssistantScreen() {
                 }
 
                 Button(
-                    onClick = { isListening = !isListening },
+                    onClick = { toggleListening() },
                     shape = RoundedCornerShape(28.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
                     contentPadding = PaddingValues(),
@@ -280,7 +351,11 @@ fun SanamAssistantScreen() {
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (isListening) "Listening..." else "Tap to Speak",
+                            text = when {
+                                voiceState.isListening -> "Listening..."
+                                isSpeaking -> "Speaking..."
+                                else -> "Tap to Speak"
+                            },
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White
@@ -294,12 +369,12 @@ fun SanamAssistantScreen() {
                         .clip(CircleShape)
                         .background(Color(0xFF120C2E))
                         .border(1.dp, Color(0xFF334155), CircleShape)
-                        .clickable { },
+                        .clickable { speaker.stop() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Notifications,
-                        contentDescription = "Voice Settings",
+                        contentDescription = "Stop Speech",
                         tint = Color(0xFFE2E8F0)
                     )
                 }
