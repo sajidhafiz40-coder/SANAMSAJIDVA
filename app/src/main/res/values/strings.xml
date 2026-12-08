@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Sanam Sajid AI</string>
+    <string name="accessibility_service_description">Sanam Sajid AI ko Back, Home, Recents aur screen navigation mein madad deta hai.</string>
 </resources>
