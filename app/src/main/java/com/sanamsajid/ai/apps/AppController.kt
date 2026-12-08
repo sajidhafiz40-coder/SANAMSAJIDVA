@@ -1,356 +1,528 @@
-package com.sanamsajid.ai.apps
+package com.sanamsajid.ai
 
-import android.app.SearchManager
-import android.content.ActivityNotFoundException
-import android.content.Context
+import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
-import android.provider.AlarmClock
-import android.provider.MediaStore
+import android.os.Bundle
 import android.provider.Settings
-import com.sanamsajid.ai.MainActivity
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.sanamsajid.ai.accessibility.SanamAccessibilityService
+import com.sanamsajid.ai.apps.AppCommandParser
+import com.sanamsajid.ai.apps.AppController
+import com.sanamsajid.ai.voice.SanamSpeaker
+import com.sanamsajid.ai.voice.VoiceController
 
-data class CommandExecutionResult(
-    val success: Boolean,
-    val spokenReply: String
-)
+private const val GREETING_TEXT = "Assalam-o-Alaikum Sajid, aap ki Sanam hazir hai."
+private const val ADDRESS_PHRASE = "Mere Sajid"
 
-interface GlobalControlBridge {
-    fun isServiceConnected(): Boolean
-    fun performGlobalBack(): Boolean
-    fun performGlobalHome(): Boolean
-    fun performGlobalRecents(): Boolean
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            MaterialTheme {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = Color(0xFF060414)
+                ) {
+                    SanamAssistantScreen()
+                }
+            }
+        }
+    }
 }
 
-class AppController(
-    context: Context,
-    private val globalControlBridge: GlobalControlBridge? = null
-) {
+@Composable
+fun SanamAssistantScreen() {
+    val context = LocalContext.current
 
-    private val appContext = context.applicationContext
-    private val packageManager: PackageManager = appContext.packageManager
+    val voiceController = remember { VoiceController(context) }
+    val speaker = remember { SanamSpeaker(context) }
+    val commandParser = remember { AppCommandParser() }
 
-    private val knownPackages: Map<String, List<String>> = mapOf(
-        "youtube" to listOf("com.google.android.youtube"),
-        "whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b"),
-        "chrome" to listOf("com.android.chrome"),
-        "google" to listOf("com.google.android.googlequicksearchbox"),
-        "gmail" to listOf("com.google.android.gm"),
-        "maps" to listOf("com.google.android.apps.maps"),
-        "google maps" to listOf("com.google.android.apps.maps"),
-        "instagram" to listOf("com.instagram.android"),
-        "facebook" to listOf("com.facebook.katana", "com.facebook.lite"),
-        "tiktok" to listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"),
-        "telegram" to listOf("org.telegram.messenger"),
-        "messages" to listOf("com.google.android.apps.messaging", "com.samsung.android.messaging"),
-        "gallery" to listOf("com.google.android.apps.photos", "com.sec.android.gallery3d"),
-        "photos" to listOf("com.google.android.apps.photos", "com.sec.android.gallery3d"),
-        "calculator" to listOf("com.google.android.calculator", "com.sec.android.app.popupcalculator"),
-        "clock" to listOf("com.google.android.deskclock", "com.sec.android.app.clockpackage"),
-        "files" to listOf("com.google.android.documentsui", "com.sec.android.app.myfiles"),
-        "play store" to listOf("com.android.vending")
-    )
+    val voiceState by voiceController.uiState.collectAsState()
+    val isSpeaking by speaker.isSpeaking.collectAsState()
+    val isAccessibilityConnected by SanamAccessibilityService.isConnected.collectAsState()
 
-    private val urduOrAliasMap: Map<String, String> = mapOf(
-        "یوٹیوب" to "youtube",
-        "یو ٹیوب" to "youtube",
-        "واٹس ایپ" to "whatsapp",
-        "واٹسएप" to "whatsapp",
-        "کروم" to "chrome",
-        "گوگل" to "google",
-        "جی میل" to "gmail",
-        "میپس" to "maps",
-        "انسٹاگرام" to "instagram",
-        "فیس بک" to "facebook",
-        "ٹک ٹاک" to "tiktok",
-        "ٹیلیگرام" to "telegram",
-        "گیلری" to "gallery",
-        "فوٹوز" to "photos",
-        "کیلکولیٹر" to "calculator",
-        "الارم" to "clock",
-        "فائلز" to "files",
-        "پلے سٹور" to "play store",
-        "کیمرہ" to "camera"
-    )
-
-    fun execute(command: ParsedCommand): CommandExecutionResult? {
-        return when (command) {
-            is ParsedCommand.OpenApp -> openAppByName(command.appName)
-            is ParsedCommand.SearchInApp -> searchInsideApp(command.appName, command.query)
-            is ParsedCommand.DeviceAction -> openDeviceAction(command.actionType, command.label)
-            is ParsedCommand.GlobalAction -> handleGlobalAction(command.actionType)
-            is ParsedCommand.GeneralQuery -> null
-        }
+    val activeBridge = remember(isAccessibilityConnected) {
+        if (isAccessibilityConnected) SanamAccessibilityService.instance else null
+    }
+    val appController = remember(context, activeBridge) {
+        AppController(context, activeBridge)
     }
 
-    private fun normalizeName(input: String): String {
-        val mapped = urduOrAliasMap[input.trim().lowercase()] ?: input.trim().lowercase()
-        return mapped
-            .replace("-", " ")
-            .replace(Regex("[^a-z0-9\\s\\u0600-\\u06FF]"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-    }
+    var replyText by remember { mutableStateOf(GREETING_TEXT) }
+    var lastHandledUtterance by remember { mutableStateOf("") }
+    var autoListenEnabled by remember { mutableStateOf(false) }
+    var selectedLanguageTag by remember { mutableStateOf("ur-PK") }
+    var showMenuDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
 
-    private fun openAppByName(rawAppName: String): CommandExecutionResult {
-        val query = normalizeName(rawAppName)
-        if (query.isEmpty()) {
-            return CommandExecutionResult(
-                success = false,
-                spokenReply = "Mere Sajid, kis app ko kholna hai, yeh wazeh nahi hua."
-            )
-        }
-
-        // اگر کسی نے ایپ کے نام میں کیمرہ، سیٹنگز وغیرہ کہا تو براہِ راست ایکشن بھی چلا سکتے ہیں
-        if (query == "camera") {
-            return openDeviceAction(DeviceActionType.CAMERA, "Camera")
-        }
-
-        // 1. معروف پیکج ناموں سے تلاش
-        knownPackages[query]?.forEach { pkg ->
-            if (launchPackage(pkg)) {
-                return CommandExecutionResult(
-                    success = true,
-                    spokenReply = "Mere Sajid, $rawAppName khol rahi hoon."
-                )
-            }
-        }
-
-        // 2. تمام انسٹال شدہ لانچ ایبل ایپس میں تلاش
-        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
-            addCategory(Intent.CATEGORY_LAUNCHER)
-        }
-
-        val resolveInfos = try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                packageManager.queryIntentActivities(
-                    mainIntent,
-                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong())
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                packageManager.queryIntentActivities(mainIntent, 0)
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
-
-        val matchedApp = resolveInfos.firstOrNull { info ->
-            val label = normalizeName(info.loadLabel(packageManager)?.toString().orEmpty())
-            val pkgName = info.activityInfo?.packageName?.lowercase().orEmpty()
-            label == query || label.contains(query) || query.contains(label).takeIf { label.length >= 3 } == true || pkgName.contains(query.replace(" ", ""))
-        }
-
-        if (matchedApp != null) {
-            val pkgName = matchedApp.activityInfo.packageName
-            val displayLabel = matchedApp.loadLabel(packageManager)?.toString()?.trim().orEmpty()
-                .ifEmpty { rawAppName }
-            if (launchPackage(pkgName)) {
-                return CommandExecutionResult(
-                    success = true,
-                    spokenReply = "Mere Sajid, $displayLabel khol rahi hoon."
-                )
-            }
-        }
-
-        return CommandExecutionResult(
-            success = false,
-            spokenReply = "Mere Sajid, $rawAppName is phone mein nahi mili ya kholne mein masla aaya."
+    var hasMicPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
         )
     }
 
-    private fun searchInsideApp(rawAppName: String, query: String): CommandExecutionResult {
-        val cleanQuery = query.trim()
-        val appKey = normalizeName(rawAppName)
-
-        if (cleanQuery.isEmpty()) {
-            return CommandExecutionResult(
-                success = false,
-                spokenReply = "Mere Sajid, $rawAppName mein kya search karna hai?"
-            )
-        }
-
-        return when (appKey) {
-            "youtube" -> {
-                val ytIntent = Intent(Intent.ACTION_SEARCH).apply {
-                    setPackage("com.google.android.youtube")
-                    putExtra(SearchManager.QUERY, cleanQuery)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                if (tryStartActivity(ytIntent)) {
-                    CommandExecutionResult(true, "Mere Sajid, YouTube par $cleanQuery search kar rahi hoon.")
-                } else {
-                    val webIntent = Intent(
-                        Intent.ACTION_VIEW,
-                        Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(cleanQuery)}")
-                    ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                    if (tryStartActivity(webIntent)) {
-                        CommandExecutionResult(true, "Mere Sajid, YouTube par $cleanQuery dikha rahi hoon.")
-                    } else {
-                        CommandExecutionResult(false, "Mere Sajid, YouTube search kholne mein masla aaya.")
-                    }
-                }
-            }
-
-            "play store" -> {
-                val storeIntent = Intent(
-                    Intent.ACTION_VIEW,
-                    Uri.parse("market://search?q=${Uri.encode(cleanQuery)}&c=apps")
-                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                if (tryStartActivity(storeIntent)) {
-                    CommandExecutionResult(true, "Mere Sajid, Play Store par $cleanQuery dhoond rahi hoon.")
-                } else {
-                    val webStore = Intent(
-                        Intent.ACTION_VIEW,
-                        Uri.parse("https://play.google.com/store/search?q=${Uri.encode(cleanQuery)}&c=apps")
-                    ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                    tryStartActivity(webStore)
-                    CommandExecutionResult(true, "Mere Sajid, Play Store par $cleanQuery search kar rahi hoon.")
-                }
-            }
-
-            "maps", "google maps" -> {
-                val mapIntent = Intent(
-                    Intent.ACTION_VIEW,
-                    Uri.parse("geo:0,0?q=${Uri.encode(cleanQuery)}")
-                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                if (tryStartActivity(mapIntent)) {
-                    CommandExecutionResult(true, "Mere Sajid, Maps par $cleanQuery dikha rahi hoon.")
-                } else {
-                    CommandExecutionResult(false, "Mere Sajid, Maps par $cleanQuery khol nahi saki.")
-                }
-            }
-
-            else -> {
-                val webSearch = Intent(Intent.ACTION_WEB_SEARCH).apply {
-                    putExtra(SearchManager.QUERY, cleanQuery)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                if (tryStartActivity(webSearch)) {
-                    CommandExecutionResult(true, "Mere Sajid, $rawAppName par $cleanQuery search kar rahi hoon.")
-                } else {
-                    val fallbackBrowser = Intent(
-                        Intent.ACTION_VIEW,
-                        Uri.parse("https://www.google.com/search?q=${Uri.encode(cleanQuery)}")
-                    ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                    if (tryStartActivity(fallbackBrowser)) {
-                        CommandExecutionResult(true, "Mere Sajid, $cleanQuery search kar rahi hoon.")
-                    } else {
-                        CommandExecutionResult(false, "Mere Sajid, search kholne mein masla aaya.")
-                    }
-                }
-            }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasMicPermission = granted
+        if (granted) {
+            speaker.stop()
+            voiceController.setAutoRestart(autoListenEnabled)
+            voiceController.startListening(selectedLanguageTag)
+        } else {
+            val deniedMsg = "$ADDRESS_PHRASE, awaaz sunne ke liye microphone permission zaroori hai."
+            replyText = deniedMsg
+            voiceController.setStatusNote("Microphone permission denied")
         }
     }
 
-    private fun handleGlobalAction(actionType: GlobalControlType): CommandExecutionResult {
-        return when (actionType) {
-            GlobalControlType.RETURN_TO_SANAM -> {
-                val intent = Intent(appContext, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                }
-                if (tryStartActivity(intent)) {
-                    CommandExecutionResult(true, "Mere Sajid, main apni screen par wapas aa gayi hoon.")
-                } else {
-                    CommandExecutionResult(false, "Mere Sajid, apni screen par wapas aane mein masla aaya.")
-                }
+    // جب صنم بولے تو مائیک کو عارضی طور پر روکنا اور بولنے کے بعد بحال کرنا
+    LaunchedEffect(isSpeaking) {
+        voiceController.setPausedForSpeech(isSpeaking)
+    }
+
+    LaunchedEffect(voiceState.recognizedText, voiceState.isListening) {
+        val heard = voiceState.recognizedText.trim()
+        if (!voiceState.isListening && heard.isNotBlank() && heard != lastHandledUtterance) {
+            lastHandledUtterance = heard
+            val parsedCommand = commandParser.parse(heard)
+            val commandResult = appController.execute(parsedCommand)
+
+            val response = if (commandResult != null) {
+                commandResult.spokenReply
+            } else {
+                "$ADDRESS_PHRASE, aap ne kaha: $heard."
             }
 
-            GlobalControlType.HOME -> {
-                if (globalControlBridge?.isServiceConnected() == true && globalControlBridge.performGlobalHome()) {
-                    CommandExecutionResult(true, "Mere Sajid, home screen par ja rahi hoon.")
-                } else {
-                    val homeIntent = Intent(Intent.ACTION_MAIN).apply {
-                        addCategory(Intent.CATEGORY_HOME)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    if (tryStartActivity(homeIntent)) {
-                        CommandExecutionResult(true, "Mere Sajid, home screen par ja rahi hoon.")
-                    } else {
-                        CommandExecutionResult(false, "Mere Sajid, home screen kholne mein masla aaya.")
+            replyText = response
+            speaker.speak(response, "hi-IN")
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            voiceController.release()
+            speaker.release()
+        }
+    }
+
+    fun toggleListening() {
+        if (voiceState.isListening) {
+            voiceController.stopListening(keepText = true, disableAutoRestart = true)
+            autoListenEnabled = false
+            return
+        }
+        speaker.stop()
+        if (hasMicPermission) {
+            voiceController.setAutoRestart(autoListenEnabled)
+            voiceController.startListening(selectedLanguageTag)
+        } else {
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val isActive = voiceState.isListening || isSpeaking
+
+    val infiniteTransition = rememberInfiniteTransition(label = "avatarPulse")
+    val ringScale by infiniteTransition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = if (isActive) 1.12f else 1.04f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1300, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "ringScale"
+    )
+
+    val screenBg = Brush.verticalGradient(
+        colors = listOf(
+            Color(0xFF0A071E),
+            Color(0xFF070516),
+            Color(0xFF04020C)
+        )
+    )
+
+    val neonCyan = Color(0xFF18C8F6)
+    val neonPurple = Color(0xFF9B5CF6)
+    val goldText = Color(0xFFF5B942)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(screenBg)
+            .safeDrawingPadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // ہیڈر بار
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { showMenuDialog = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Menu,
+                        contentDescription = "Menu",
+                        tint = Color(0xFFE2E8F0)
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "Sanam Sajid AI",
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = goldText
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xFF0F2924))
+                            .border(1.dp, Color(0xFF22C55E).copy(alpha = 0.45f), RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 2.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF22C55E))
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = when {
+                                voiceState.isListening -> "Listening..."
+                                isSpeaking -> "Speaking..."
+                                autoListenEnabled -> "Auto-Listen On"
+                                else -> "Assistant Active"
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFF4ADE80)
+                        )
                     }
                 }
-            }
 
-            GlobalControlType.BACK, GlobalControlType.CLOSE_CURRENT -> {
-                if (globalControlBridge?.isServiceConnected() == true && globalControlBridge.performGlobalBack()) {
-                    CommandExecutionResult(true, "Mere Sajid, peeche ja rahi hoon.")
-                } else {
-                    CommandExecutionResult(
-                        success = false,
-                        spokenReply = "Mere Sajid, peeche ya band karne ke liye Accessibility Service on hona zaroori hai."
+                IconButton(onClick = { showSettingsDialog = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Settings",
+                        tint = Color(0xFFE2E8F0)
                     )
                 }
             }
 
-            GlobalControlType.RECENTS -> {
-                if (globalControlBridge?.isServiceConnected() == true && globalControlBridge.performGlobalRecents()) {
-                    CommandExecutionResult(true, "Mere Sajid, recent apps dikha rahi hoon.")
-                } else {
-                    CommandExecutionResult(
-                        success = false,
-                        spokenReply = "Mere Sajid, recent apps ke liye Accessibility Service on kar lein."
+            // مرکزی اوتار
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(275.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(266.dp)
+                        .scale(ringScale)
+                        .border(
+                            width = 2.5.dp,
+                            brush = Brush.sweepGradient(
+                                colors = listOf(neonCyan, neonPurple, neonCyan)
+                            ),
+                            shape = CircleShape
+                        )
+                )
+
+                Box(
+                    modifier = Modifier
+                        .size(244.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF09061A))
+                        .border(1.dp, neonCyan.copy(alpha = 0.35f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.sanam_avatar),
+                        contentDescription = "Sanam Sajid AI",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to Color.Transparent,
+                                    0.72f to Color.Transparent,
+                                    1.0f to Color(0xCC060414)
+                                )
+                            )
+                    )
+                }
+            }
+
+            // عنوان اور جواب/اسٹیٹس ٹیکسٹ
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "Sanam Sajid AI",
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = goldText,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = voiceState.errorMessage ?: replyText,
+                    fontSize = 13.sp,
+                    color = if (voiceState.errorMessage != null) Color(0xFFFCA5A5) else Color(0xFFCBD5E1),
+                    textAlign = TextAlign.Center,
+                    maxLines = 3
+                )
+            }
+
+            // وائس / سنی گئی بات کی پٹی
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF0D0924))
+                    .border(1.dp, neonPurple.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(if (isActive) neonCyan else neonPurple)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = voiceState.statusMessage,
+                    fontSize = 13.sp,
+                    color = Color(0xFFCBD5E1),
+                    maxLines = 1
+                )
+            }
+
+            // نیچے کنٹرول بٹنز
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF120C2E))
+                        .border(1.dp, Color(0xFF334155), CircleShape)
+                        .clickable { showMenuDialog = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Email,
+                        contentDescription = "Assistant Info",
+                        tint = Color(0xFFE2E8F0)
+                    )
+                }
+
+                Button(
+                    onClick = { toggleListening() },
+                    shape = RoundedCornerShape(28.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
+                    contentPadding = PaddingValues(),
+                    modifier = Modifier
+                        .height(54.dp)
+                        .width(184.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(neonPurple, neonCyan)
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = when {
+                                voiceState.isListening -> "Listening..."
+                                isSpeaking -> "Speaking..."
+                                else -> "Tap to Speak"
+                            },
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF120C2E))
+                        .border(1.dp, Color(0xFF334155), CircleShape)
+                        .clickable { speaker.stop() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Notifications,
+                        contentDescription = "Stop Speech",
+                        tint = Color(0xFFE2E8F0)
                     )
                 }
             }
         }
     }
 
-    private fun launchPackage(packageName: String): Boolean {
-        return try {
-            val launchIntent = packageManager.getLaunchIntentForPackage(packageName) ?: return false
-            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            appContext.startActivity(launchIntent)
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun openDeviceAction(actionType: DeviceActionType, label: String): CommandExecutionResult {
-        val intent = when (actionType) {
-            DeviceActionType.SETTINGS -> Intent(Settings.ACTION_SETTINGS)
-            DeviceActionType.WIFI_SETTINGS -> Intent(Settings.ACTION_WIFI_SETTINGS)
-            DeviceActionType.BLUETOOTH_SETTINGS -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
-            DeviceActionType.DISPLAY_SETTINGS -> Intent(Settings.ACTION_DISPLAY_SETTINGS)
-            DeviceActionType.SOUND_SETTINGS -> Intent(Settings.ACTION_SOUND_SETTINGS)
-            DeviceActionType.BATTERY_SETTINGS -> Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
-            DeviceActionType.CAMERA -> Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
-            DeviceActionType.ALARM -> Intent(AlarmClock.ACTION_SHOW_ALARMS)
-            DeviceActionType.DIAL_PAD -> Intent(Intent.ACTION_DIAL).apply {
-                data = Uri.parse("tel:")
+    if (showMenuDialog) {
+        AlertDialog(
+            onDismissRequest = { showMenuDialog = false },
+            containerColor = Color(0xFF110C2A),
+            titleContentColor = goldText,
+            textContentColor = Color(0xFFE2E8F0),
+            title = { Text("Sanam Sajid AI — Menu") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "$ADDRESS_PHRASE, yahan se aap auto-listen toggle kar sakte hain.",
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = "Accessibility Service: ${if (isAccessibilityConnected) "Connected" else "Not Connected"}",
+                        fontSize = 13.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Auto-Restart Mic", fontSize = 14.sp)
+                        Switch(
+                            checked = autoListenEnabled,
+                            onCheckedChange = { enabled ->
+                                autoListenEnabled = enabled
+                                voiceController.setAutoRestart(enabled)
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMenuDialog = false }) {
+                    Text("Close", color = neonCyan)
+                }
             }
-        }.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-
-        return try {
-            appContext.startActivity(intent)
-            CommandExecutionResult(
-                success = true,
-                spokenReply = "Mere Sajid, $label khol rahi hoon."
-            )
-        } catch (_: ActivityNotFoundException) {
-            CommandExecutionResult(
-                success = false,
-                spokenReply = "Mere Sajid, $label is device par dastiyab nahi hai."
-            )
-        } catch (_: Exception) {
-            CommandExecutionResult(
-                success = false,
-                spokenReply = "Mere Sajid, $label kholne mein masla aaya."
-            )
-        }
+        )
     }
 
-    private fun tryStartActivity(intent: Intent): Boolean {
-        return try {
-            appContext.startActivity(intent)
-            true
-        } catch (_: Exception) {
-            false
-        }
+    if (showSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSettingsDialog = false },
+            containerColor = Color(0xFF110C2A),
+            titleContentColor = goldText,
+            textContentColor = Color(0xFFE2E8F0),
+            title = { Text("Voice & App Settings") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Mic Permission: ${if (hasMicPermission) "Granted" else "Not Granted"}",
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = "Accessibility: ${if (isAccessibilityConnected) "Enabled" else "Disabled"}",
+                        fontSize = 13.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = selectedLanguageTag == "ur-PK",
+                            onClick = { selectedLanguageTag = "ur-PK" },
+                            label = { Text("Urdu (ur-PK)") }
+                        )
+                        FilterChip(
+                            selected = selectedLanguageTag == "en-US",
+                            onClick = { selectedLanguageTag = "en-US" },
+                            label = { Text("English") }
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        }
+                    ) {
+                        Text("Open Accessibility Settings", color = neonCyan)
+                    }
+                    TextButton(
+                        onClick = {
+                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", context.packageName, null)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        }
+                    ) {
+                        Text("Open App Info Settings", color = neonCyan)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSettingsDialog = false }) {
+                    Text("Done", color = neonCyan)
+                }
+            }
+        )
     }
 }
