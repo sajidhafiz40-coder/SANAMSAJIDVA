@@ -72,6 +72,7 @@ fun SanamAssistantScreen() {
 
     var selectedLanguageTag by remember { mutableStateOf("ur-PK") }
     var autoListenEnabled by remember { mutableStateOf(false) }
+    var pendingAutoAfterPermission by remember { mutableStateOf(false) }
 
     val voiceController = remember(context, selectedLanguageTag) {
         VoiceController(context = context, languageTag = selectedLanguageTag)
@@ -80,6 +81,7 @@ fun SanamAssistantScreen() {
     val commandParser = remember { AppCommandParser() }
 
     val voiceState by voiceController.uiState.collectAsState()
+    val listenState by voiceController.listenState.collectAsState()
     val isSpeaking by speaker.isSpeaking.collectAsState()
     val isAccessibilityConnected by SanamAccessibilityService.isConnected.collectAsState()
 
@@ -107,17 +109,29 @@ fun SanamAssistantScreen() {
         hasMicPermission = granted
         if (granted) {
             speaker.stop()
-            voiceController.setAutoRestart(enabled = autoListenEnabled, muteBeep = true)
-            voiceController.startListening(languageTag = selectedLanguageTag, muteBeep = true)
+            if (pendingAutoAfterPermission) {
+                pendingAutoAfterPermission = false
+                autoListenEnabled = true
+                voiceController.setAutoRestart(enabled = true, muteBeep = true)
+            } else {
+                voiceController.startListening(languageTag = selectedLanguageTag, muteBeep = true)
+            }
         } else {
+            pendingAutoAfterPermission = false
+            autoListenEnabled = false
             val deniedMsg = "$ADDRESS_PHRASE, awaaz sunne ke liye microphone permission zaroori hai."
             replyText = deniedMsg
             voiceController.setStatusNote("Microphone permission denied")
         }
     }
 
+    // کالر انجن کی حالت کو VoiceController UI اسٹیٹ کے ساتھ ہم آہنگ رکھنا
+    LaunchedEffect(listenState, voiceController) {
+        voiceController.syncListenState(listenState)
+    }
+
     // جب صنم بولے تو مائیک کو عارضی طور پر روکنا اور بولنے کے بعد بحال کرنا
-    LaunchedEffect(isSpeaking) {
+    LaunchedEffect(isSpeaking, voiceController) {
         voiceController.setPausedForSpeech(isSpeaking)
     }
 
@@ -160,16 +174,34 @@ fun SanamAssistantScreen() {
     fun toggleListening() {
         if (voiceState.isListening || autoListenEnabled) {
             autoListenEnabled = false
+            pendingAutoAfterPermission = false
             voiceController.stopListening(keepText = true, disableAutoRestart = true)
             return
         }
         speaker.stop()
         if (hasMicPermission) {
-            autoListenEnabled = true
-            voiceController.setAutoRestart(enabled = true, muteBeep = true)
+            // ایک بار کلک کر کے کمانڈ دینے والا صاف سیشن (SINGLE_SHOT)
             voiceController.startListening(languageTag = selectedLanguageTag, muteBeep = true)
         } else {
+            pendingAutoAfterPermission = false
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun setAutoMode(enabled: Boolean) {
+        if (enabled) {
+            if (hasMicPermission) {
+                speaker.stop()
+                autoListenEnabled = true
+                voiceController.setAutoRestart(enabled = true, muteBeep = true)
+            } else {
+                pendingAutoAfterPermission = true
+                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        } else {
+            pendingAutoAfterPermission = false
+            autoListenEnabled = false
+            voiceController.setAutoRestart(enabled = false, muteBeep = true)
         }
     }
 
@@ -464,10 +496,7 @@ fun SanamAssistantScreen() {
                         Text("Auto-Restart Mic", fontSize = 14.sp)
                         Switch(
                             checked = autoListenEnabled,
-                            onCheckedChange = { enabled ->
-                                autoListenEnabled = enabled
-                                voiceController.setAutoRestart(enabled = enabled, muteBeep = true)
-                            }
+                            onCheckedChange = { enabled -> setAutoMode(enabled) }
                         )
                     }
                 }
