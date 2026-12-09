@@ -28,12 +28,12 @@ class VoiceController(
     private val _uiState = MutableStateFlow(VoiceUiState())
     val uiState: StateFlow<VoiceUiState> = _uiState.asStateFlow()
 
-    // ایکشن کمانڈ سسٹم یا صنم انجن کے لیے فائنل جملے کا صاف بہاؤ
     private val _finalUtterances = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val finalUtterances: SharedFlow<String> = _finalUtterances.asSharedFlow()
 
     private var isReleased: Boolean = false
     private var allowAutoRestartWhenNotFocused: Boolean = true
+    private var activeMode: MicSessionMode = MicSessionMode.SINGLE_SHOT
 
     private val callerEngine: SanamCallerEngine by lazy {
         SanamCallerEngine(
@@ -41,11 +41,14 @@ class VoiceController(
             languageTag = languageTag,
             onFinalUtterance = { text ->
                 if (isReleased) return@SanamCallerEngine
+                val keepAuto = activeMode == MicSessionMode.AUTO_GUARDED && _uiState.value.isAutoRestartEnabled
                 _uiState.value = _uiState.value.copy(
+                    isListening = false,
+                    isAutoRestartEnabled = keepAuto,
                     recognizedText = text,
                     latestFinalText = text,
                     errorMessage = null,
-                    statusMessage = "Heard: $text"
+                    statusMessage = if (keepAuto) "Waiting patiently for next command..." else "Tap mic below to speak"
                 )
                 _finalUtterances.tryEmit(text)
             },
@@ -58,10 +61,8 @@ class VoiceController(
         )
     }
 
-    init {
-        // کالر انجن کی CallListenState کو VoiceUiState کے ساتھ ہم آہنگ رکھنا
-        // اگر آپ CoroutineScope باہر سے دیں تو وہاں collect کر سکتے ہیں، یا helper methods سے سنک رکھیں
-    }
+    val listenState: StateFlow<CallListenState>
+        get() = callerEngine.listenState
 
     fun syncListenState(state: CallListenState) {
         if (isReleased) return
@@ -69,12 +70,18 @@ class VoiceController(
             CallListenState.IDLE -> {
                 _uiState.value = _uiState.value.copy(
                     isListening = false,
-                    statusMessage = if (_uiState.value.isAutoRestartEnabled) "Call standby..." else "Tap mic below to speak"
+                    isPausedForSpeech = false,
+                    statusMessage = if (_uiState.value.isAutoRestartEnabled) {
+                        "Auto mode waiting..."
+                    } else {
+                        "Tap mic below to speak"
+                    }
                 )
             }
             CallListenState.LISTENING -> {
                 _uiState.value = _uiState.value.copy(
                     isListening = true,
+                    isPausedForSpeech = false,
                     errorMessage = null,
                     statusMessage = "Sun rahi hoon, boliye..."
                 )
@@ -90,6 +97,12 @@ class VoiceController(
                     isListening = false,
                     isPausedForSpeech = true,
                     statusMessage = "Sanam bol rahi hai..."
+                )
+            }
+            CallListenState.WAITING_PATIENTLY -> {
+                _uiState.value = _uiState.value.copy(
+                    isListening = false,
+                    statusMessage = "Waiting patiently for your voice..."
                 )
             }
             CallListenState.ERROR_COOLDOWN -> {
@@ -109,16 +122,32 @@ class VoiceController(
         if (isReleased) return
 
         if (enabled) {
+            if (!isAvailable()) {
+                _uiState.value = _uiState.value.copy(
+                    isListening = false,
+                    isAutoRestartEnabled = false,
+                    errorMessage = "Speech recognition is not available on this device.",
+                    statusMessage = "Voice service unavailable"
+                )
+                return
+            }
+
+            activeMode = MicSessionMode.AUTO_GUARDED
             _uiState.value = _uiState.value.copy(
                 isAutoRestartEnabled = true,
                 errorMessage = null,
-                statusMessage = "Caller live mode active"
+                statusMessage = if (_uiState.value.isPausedForSpeech) {
+                    "Sanam bol rahi hai..."
+                } else {
+                    "Sun rahi hoon, boliye..."
+                }
             )
-            if (!_uiState.value.isPausedForSpeech) {
-                callerEngine.startCallSession(muteBeep = muteBeep)
-                _uiState.value = _uiState.value.copy(isListening = true)
-            }
+            callerEngine.startCallSession(
+                muteBeep = muteBeep,
+                mode = MicSessionMode.AUTO_GUARDED
+            )
         } else {
+            activeMode = MicSessionMode.SINGLE_SHOT
             _uiState.value = _uiState.value.copy(
                 isAutoRestartEnabled = false,
                 isListening = false,
@@ -139,7 +168,11 @@ class VoiceController(
         _uiState.value = _uiState.value.copy(
             isPausedForSpeech = paused,
             isListening = if (paused) false else _uiState.value.isListening,
-            statusMessage = if (paused) "Sanam bol rahi hai..." else "Sun rahi hoon, boliye..."
+            statusMessage = when {
+                paused -> "Sanam bol rahi hai..."
+                _uiState.value.isAutoRestartEnabled -> "Waiting patiently for your voice..."
+                else -> "Tap mic below to speak"
+            }
         )
         callerEngine.setSpeakerSpeaking(paused)
     }
@@ -156,23 +189,34 @@ class VoiceController(
             return
         }
 
+        // ایک بار کلک کر کے کمانڈ دینے والا صاف سیشن (SINGLE_SHOT)
+        activeMode = MicSessionMode.SINGLE_SHOT
         _uiState.value = _uiState.value.copy(
-            isAutoRestartEnabled = true,
+            isListening = true,
+            isAutoRestartEnabled = false,
             errorMessage = null,
             statusMessage = "Sun rahi hoon, boliye..."
         )
-        callerEngine.startCallSession(muteBeep = muteBeep)
+        callerEngine.startCallSession(
+            muteBeep = muteBeep,
+            mode = MicSessionMode.SINGLE_SHOT
+        )
     }
 
     fun stopListening(keepText: Boolean = true, disableAutoRestart: Boolean = true) {
         if (disableAutoRestart) {
+            activeMode = MicSessionMode.SINGLE_SHOT
             callerEngine.stopCallSession()
         }
         _uiState.value = _uiState.value.copy(
             isListening = false,
             isAutoRestartEnabled = if (disableAutoRestart) false else _uiState.value.isAutoRestartEnabled,
             recognizedText = if (keepText) _uiState.value.recognizedText else "",
-            statusMessage = "Tap mic below to speak"
+            statusMessage = if (!disableAutoRestart && _uiState.value.isAutoRestartEnabled) {
+                "Waiting patiently for your voice..."
+            } else {
+                "Tap mic below to speak"
+            }
         )
     }
 
@@ -183,10 +227,12 @@ class VoiceController(
     fun release() {
         if (isReleased) return
         isReleased = true
+        activeMode = MicSessionMode.SINGLE_SHOT
         callerEngine.release()
         _uiState.value = _uiState.value.copy(
             isListening = false,
             isAutoRestartEnabled = false,
+            isPausedForSpeech = false,
             statusMessage = "Tap mic below to speak"
         )
     }
