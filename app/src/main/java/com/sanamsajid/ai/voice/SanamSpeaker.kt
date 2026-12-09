@@ -1,6 +1,7 @@
 package com.sanamsajid.ai.voice
 
 import android.content.Context
+import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -13,15 +14,30 @@ import java.util.UUID
 class SanamSpeaker(context: Context) {
 
     private val appContext = context.applicationContext
-    private var isReady = false
+
+    private val _isReady = MutableStateFlow(false)
+    val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
+    private var activeProfileTag: String? = null
+    private var activeVoiceId: String? = null
+    private var pendingSpeech: Pair<String, String>? = null
+
     private val tts: TextToSpeech = TextToSpeech(appContext) { status ->
         if (status == TextToSpeech.SUCCESS) {
-            isReady = true
+            _isReady.value = true
             configureVoiceProfile("hi-IN")
+
+            // اگر انجن ریڈی ہونے سے پہلے کوئی جملہ آیا تھا تو اسے اب چلائیں
+            pendingSpeech?.let { (text, tag) ->
+                pendingSpeech = null
+                speak(text, tag)
+            }
+        } else {
+            _isReady.value = false
+            _isSpeaking.value = false
         }
     }.apply {
         setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -41,6 +57,10 @@ class SanamSpeaker(context: Context) {
     }
 
     private fun configureVoiceProfile(preferredTag: String): Boolean {
+        if (activeProfileTag == preferredTag && activeVoiceId != null && tts.voice?.name == activeVoiceId) {
+            return true
+        }
+
         val candidateLocales = listOf(
             Locale.forLanguageTag(preferredTag),
             Locale.forLanguageTag("hi-IN"),
@@ -50,7 +70,12 @@ class SanamSpeaker(context: Context) {
         ).distinctBy { it.toLanguageTag() }
 
         for (locale in candidateLocales) {
-            val availability = tts.isLanguageAvailable(locale)
+            val availability = try {
+                tts.isLanguageAvailable(locale)
+            } catch (_: Exception) {
+                TextToSpeech.LANG_NOT_SUPPORTED
+            }
+
             if (availability == TextToSpeech.LANG_AVAILABLE ||
                 availability == TextToSpeech.LANG_COUNTRY_AVAILABLE ||
                 availability == TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE
@@ -58,16 +83,20 @@ class SanamSpeaker(context: Context) {
                 val bestVoice = selectBestVoiceFor(locale)
                 if (bestVoice != null) {
                     tts.voice = bestVoice
+                    activeVoiceId = bestVoice.name
                 } else {
                     tts.language = locale
+                    activeVoiceId = tts.voice?.name
                 }
 
-                // صاف اور فطری لہجے کے لیے رفتار اور پچ کا متوازن انتخاب
+                // لائیو کال جیسی صاف اور فطری رفتار و پچ
                 tts.setSpeechRate(1.05f)
                 tts.setPitch(1.04f)
+                activeProfileTag = preferredTag
                 return true
             }
         }
+
         return false
     }
 
@@ -84,25 +113,24 @@ class SanamSpeaker(context: Context) {
 
         if (matchingVoices.isEmpty()) return null
 
-        // ترجیح: آف لائن/لوکل دستیاب وائس جو نیٹ ورک پر مکمل منحصر نہ ہو
+        // ترجیح: آف لائن/لوکل وائس جو نیٹ ورک پر مکمل منحصر نہ ہو اور کوالٹی بہتر ہو
         return matchingVoices.sortedWith(
             compareBy<Voice> { it.isNetworkConnectionRequired }
                 .thenByDescending { it.locale.country.equals(targetLocale.country, ignoreCase = true) }
-                .thenBy { it.quality }
+                .thenByDescending { it.quality }
         ).firstOrNull()
     }
 
-    private fun prepareNaturalRomanUrdu(rawText: String): String {
+    private fun prepareNaturalText(rawText: String): String {
         var text = rawText.trim()
         if (text.isEmpty()) return ""
 
-        // غیر ضروری رموزِ اوقاف کی صفائی تاکہ جملہ رواں پڑھا جائے
+        // مارک ڈاؤن یا غیر ضروری علامات کی صفائی تاکہ جملہ رواں پڑھا جائے
         text = text
             .replace(Regex("[*_`~#]+"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
 
-        // رومن اردو کے چند عام الفاظ کو زیادہ واضح صوتی ادائیگی کے لیے ہموار کرنا
         val replacements = listOf(
             Regex("\\bAssalam-o-Alaikum\\b", RegexOption.IGNORE_CASE) to "Assalamu alaikum",
             Regex("\\bmain\\b", RegexOption.IGNORE_CASE) to "main",
@@ -118,24 +146,44 @@ class SanamSpeaker(context: Context) {
         return text
     }
 
-    fun speak(text: String, preferredTag: String = "hi-IN") {
-        val preparedText = prepareNaturalRomanUrdu(text)
-        if (preparedText.isEmpty() || !isReady) return
+    fun speak(text: String, preferredTag: String = "hi-IN", flushQueue: Boolean = true) {
+        val preparedText = prepareNaturalText(text)
+        if (preparedText.isEmpty()) return
+
+        if (!_isReady.value) {
+            pendingSpeech = preparedText to preferredTag
+            return
+        }
 
         configureVoiceProfile(preferredTag)
         val utteranceId = UUID.randomUUID().toString()
-        tts.speak(preparedText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        val queueMode = if (flushQueue) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+        val params = Bundle()
+
+        _isSpeaking.value = true
+        val result = tts.speak(preparedText, queueMode, params, utteranceId)
+        if (result == TextToSpeech.ERROR) {
+            _isSpeaking.value = false
+        }
     }
 
     fun stop() {
-        if (isReady) {
-            tts.stop()
+        pendingSpeech = null
+        if (_isReady.value) {
+            try {
+                tts.stop()
+            } catch (_: Exception) {
+            }
         }
         _isSpeaking.value = false
     }
 
     fun release() {
         stop()
-        tts.shutdown()
+        try {
+            tts.shutdown()
+        } catch (_: Exception) {
+        }
+        _isReady.value = false
     }
 }
