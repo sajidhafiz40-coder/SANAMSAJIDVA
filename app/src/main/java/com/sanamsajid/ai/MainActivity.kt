@@ -70,8 +70,13 @@ class MainActivity : ComponentActivity() {
 fun SanamAssistantScreen() {
     val context = LocalContext.current
 
-    val voiceController = remember { VoiceController(context) }
-    val speaker = remember { SanamSpeaker(context) }
+    var selectedLanguageTag by remember { mutableStateOf("ur-PK") }
+    var autoListenEnabled by remember { mutableStateOf(false) }
+
+    val voiceController = remember(context, selectedLanguageTag) {
+        VoiceController(context = context, languageTag = selectedLanguageTag)
+    }
+    val speaker = remember(context) { SanamSpeaker(context) }
     val commandParser = remember { AppCommandParser() }
 
     val voiceState by voiceController.uiState.collectAsState()
@@ -86,9 +91,6 @@ fun SanamAssistantScreen() {
     }
 
     var replyText by remember { mutableStateOf(GREETING_TEXT) }
-    var lastHandledUtterance by remember { mutableStateOf("") }
-    var autoListenEnabled by remember { mutableStateOf(false) }
-    var selectedLanguageTag by remember { mutableStateOf("ur-PK") }
     var showMenuDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
 
@@ -105,8 +107,8 @@ fun SanamAssistantScreen() {
         hasMicPermission = granted
         if (granted) {
             speaker.stop()
-            voiceController.setAutoRestart(autoListenEnabled)
-            voiceController.startListening(selectedLanguageTag)
+            voiceController.setAutoRestart(enabled = autoListenEnabled, muteBeep = true)
+            voiceController.startListening(languageTag = selectedLanguageTag, muteBeep = true)
         } else {
             val deniedMsg = "$ADDRESS_PHRASE, awaaz sunne ke liye microphone permission zaroori hai."
             replyText = deniedMsg
@@ -119,41 +121,53 @@ fun SanamAssistantScreen() {
         voiceController.setPausedForSpeech(isSpeaking)
     }
 
-    LaunchedEffect(voiceState.recognizedText, voiceState.isListening) {
-        val heard = voiceState.recognizedText.trim()
-        if (!voiceState.isListening && heard.isNotBlank() && heard != lastHandledUtterance) {
-            lastHandledUtterance = heard
+    // فائنل مکمل جملوں کا یک طرفہ بہاؤ تاکہ کوئی کمانڈ دو بار نہ چلے
+    LaunchedEffect(voiceController, appController, commandParser, speaker) {
+        voiceController.finalUtterances.collect { heardText ->
+            val heard = heardText.trim()
+            if (heard.isBlank()) return@collect
+
             val parsedCommand = commandParser.parse(heard)
             val commandResult = appController.execute(parsedCommand)
 
-            val response = if (commandResult != null) {
-                commandResult.spokenReply
-            } else {
-                "$ADDRESS_PHRASE, aap ne kaha: $heard."
-            }
+            val response = commandResult?.spokenReply
+                ?: "$ADDRESS_PHRASE, aap ne kaha: $heard."
 
             replyText = response
-            speaker.speak(response, "hi-IN")
+
+            if (commandResult?.requestStopAssistant == true) {
+                autoListenEnabled = false
+                voiceController.stopListening(keepText = true, disableAutoRestart = true)
+                speaker.speak(response, "hi-IN")
+            } else {
+                speaker.speak(response, "hi-IN")
+            }
+        }
+    }
+
+    DisposableEffect(voiceController) {
+        onDispose {
+            voiceController.release()
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            voiceController.release()
             speaker.release()
         }
     }
 
     fun toggleListening() {
-        if (voiceState.isListening) {
-            voiceController.stopListening(keepText = true, disableAutoRestart = true)
+        if (voiceState.isListening || autoListenEnabled) {
             autoListenEnabled = false
+            voiceController.stopListening(keepText = true, disableAutoRestart = true)
             return
         }
         speaker.stop()
         if (hasMicPermission) {
-            voiceController.setAutoRestart(autoListenEnabled)
-            voiceController.startListening(selectedLanguageTag)
+            autoListenEnabled = true
+            voiceController.setAutoRestart(enabled = true, muteBeep = true)
+            voiceController.startListening(languageTag = selectedLanguageTag, muteBeep = true)
         } else {
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -238,7 +252,7 @@ fun SanamAssistantScreen() {
                             text = when {
                                 voiceState.isListening -> "Listening..."
                                 isSpeaking -> "Speaking..."
-                                autoListenEnabled -> "Auto-Listen On"
+                                autoListenEnabled -> "Caller Live On"
                                 else -> "Assistant Active"
                             },
                             fontSize = 11.sp,
@@ -452,7 +466,7 @@ fun SanamAssistantScreen() {
                             checked = autoListenEnabled,
                             onCheckedChange = { enabled ->
                                 autoListenEnabled = enabled
-                                voiceController.setAutoRestart(enabled)
+                                voiceController.setAutoRestart(enabled = enabled, muteBeep = true)
                             }
                         )
                     }
