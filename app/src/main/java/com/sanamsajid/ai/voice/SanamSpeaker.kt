@@ -2,6 +2,8 @@ package com.sanamsajid.ai.voice
 
 import android.content.Context
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -11,9 +13,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 import java.util.UUID
 
-class SanamSpeaker(context: Context) {
+class SanamSpeaker(
+    context: Context,
+    private val onSpeakingStateChanged: ((Boolean) -> Unit)? = null
+) {
 
     private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val _isReady = MutableStateFlow(false)
     val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
@@ -23,35 +29,64 @@ class SanamSpeaker(context: Context) {
 
     private var activeProfileTag: String? = null
     private var activeVoiceId: String? = null
-    private var pendingSpeech: Pair<String, String>? = null
+    private var pendingSpeech: Triple<String, String, Boolean>? = null
+    private var isReleased = false
+
+    private val settleSpeakingFalseRunnable = Runnable {
+        if (!isReleased) {
+            updateSpeakingState(false)
+        }
+    }
+
+    private fun updateSpeakingState(speaking: Boolean) {
+        mainHandler.removeCallbacks(settleSpeakingFalseRunnable)
+        if (_isSpeaking.value != speaking) {
+            _isSpeaking.value = speaking
+            onSpeakingStateChanged?.invoke(speaking)
+        }
+    }
 
     private val tts: TextToSpeech = TextToSpeech(appContext) { status ->
+        if (isReleased) return@TextToSpeech
+
         if (status == TextToSpeech.SUCCESS) {
             _isReady.value = true
             configureVoiceProfile("hi-IN")
 
             // اگر انجن ریڈی ہونے سے پہلے کوئی جملہ آیا تھا تو اسے اب چلائیں
-            pendingSpeech?.let { (text, tag) ->
+            pendingSpeech?.let { (text, tag, flushQueue) ->
                 pendingSpeech = null
-                speak(text, tag)
+                speak(text, tag, flushQueue)
             }
         } else {
             _isReady.value = false
-            _isSpeaking.value = false
+            updateSpeakingState(false)
         }
     }.apply {
         setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
-                _isSpeaking.value = true
+                if (isReleased) return
+                mainHandler.post {
+                    if (!isReleased) {
+                        updateSpeakingState(true)
+                    }
+                }
             }
 
             override fun onDone(utteranceId: String?) {
-                _isSpeaking.value = false
+                if (isReleased) return
+                // اسپیکر کی آواز ختم ہونے کے بعد ایک مختصر سانس لینے کا وقفہ
+                mainHandler.postDelayed(settleSpeakingFalseRunnable, 220L)
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                _isSpeaking.value = false
+                if (isReleased) return
+                mainHandler.post {
+                    if (!isReleased) {
+                        updateSpeakingState(false)
+                    }
+                }
             }
         })
     }
@@ -147,11 +182,13 @@ class SanamSpeaker(context: Context) {
     }
 
     fun speak(text: String, preferredTag: String = "hi-IN", flushQueue: Boolean = true) {
+        if (isReleased) return
+
         val preparedText = prepareNaturalText(text)
         if (preparedText.isEmpty()) return
 
         if (!_isReady.value) {
-            pendingSpeech = preparedText to preferredTag
+            pendingSpeech = Triple(preparedText, preferredTag, flushQueue)
             return
         }
 
@@ -160,25 +197,28 @@ class SanamSpeaker(context: Context) {
         val queueMode = if (flushQueue) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
         val params = Bundle()
 
-        _isSpeaking.value = true
+        updateSpeakingState(true)
         val result = tts.speak(preparedText, queueMode, params, utteranceId)
         if (result == TextToSpeech.ERROR) {
-            _isSpeaking.value = false
+            updateSpeakingState(false)
         }
     }
 
     fun stop() {
         pendingSpeech = null
+        mainHandler.removeCallbacks(settleSpeakingFalseRunnable)
         if (_isReady.value) {
             try {
                 tts.stop()
             } catch (_: Exception) {
             }
         }
-        _isSpeaking.value = false
+        updateSpeakingState(false)
     }
 
     fun release() {
+        if (isReleased) return
+        isReleased = true
         stop()
         try {
             tts.shutdown()
