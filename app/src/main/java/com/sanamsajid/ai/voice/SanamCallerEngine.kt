@@ -12,14 +12,64 @@ import android.speech.SpeechRecognizer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.util.Locale
 
 enum class CallListenState {
     IDLE,
     LISTENING,
     PROCESSING,
     PAUSED_FOR_SPEAKER,
+    WAITING_PATIENTLY,
     ERROR_COOLDOWN
+}
+
+enum class MicSessionMode {
+    SINGLE_SHOT,   // ایک بار کلک کر کے کمانڈ؛ جملہ آنے کے بعد پرسکون رک جائے
+    AUTO_GUARDED   // اٹو موڈ؛ بار بار شور مچائے بغیر صبر سے انتظار کرے
+}
+
+/**
+ * مائیک سیشن نگران (Supervisor):
+ * طے کرتا ہے کہ مائیک کب کھلے، کب پاز رہے، اور کب غیر ضروری ری اسٹارٹ کے بغیر انتظار کرے۔
+ */
+private class MicSessionSupervisor {
+    var sessionActive: Boolean = false
+    var speakerBusy: Boolean = false
+    var mode: MicSessionMode = MicSessionMode.SINGLE_SHOT
+    var lastUtteranceText: String = ""
+    var lastUtteranceTimeMs: Long = 0L
+
+    fun canStartRecognizer(): Boolean = sessionActive && !speakerBusy
+
+    fun shouldRestartAfterResult(hasText: Boolean): Boolean {
+        if (!sessionActive || speakerBusy) return false
+        return when (mode) {
+            MicSessionMode.SINGLE_SHOT -> false
+            MicSessionMode.AUTO_GUARDED -> true
+        }
+    }
+
+    fun shouldRestartAfterError(errorCode: Int): Boolean {
+        if (!sessionActive || speakerBusy) return false
+        return when (mode) {
+            MicSessionMode.SINGLE_SHOT -> false
+            MicSessionMode.AUTO_GUARDED -> true
+        }
+    }
+
+    fun isDuplicateUtterance(text: String, nowMs: Long): Boolean {
+        val duplicate = text.equals(lastUtteranceText, ignoreCase = true) &&
+            (nowMs - lastUtteranceTimeMs) < 1500L
+        if (!duplicate) {
+            lastUtteranceText = text
+            lastUtteranceTimeMs = nowMs
+        }
+        return duplicate
+    }
+
+    fun resetSession() {
+        sessionActive = false
+        speakerBusy = false
+    }
 }
 
 class SanamCallerEngine(
@@ -31,87 +81,130 @@ class SanamCallerEngine(
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val supervisor = MicSessionSupervisor()
 
     private var speechRecognizer: SpeechRecognizer? = null
-    private var isCallActive = false
-    private var isSpeakerBusy = false
     private var muteBeepTemporarily = true
     private var savedNotificationVolume: Int? = null
-    private var lastDispatchedText: String = ""
-    private var lastDispatchTimeMs: Long = 0L
+    private var hasDispatchedCurrentSession = false
 
     private val _listenState = MutableStateFlow(CallListenState.IDLE)
     val listenState: StateFlow<CallListenState> = _listenState.asStateFlow()
 
     private val restartRunnable = Runnable {
-        if (isCallActive && !isSpeakerBusy) {
+        if (supervisor.canStartRecognizer()) {
             startRecognizerSession()
+        } else if (supervisor.sessionActive && supervisor.speakerBusy) {
+            _listenState.value = CallListenState.PAUSED_FOR_SPEAKER
         }
     }
 
     private val recognitionListener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
             restoreBeepVolumeIfNeeded()
-            if (isCallActive && !isSpeakerBusy) {
+            if (supervisor.canStartRecognizer()) {
                 _listenState.value = CallListenState.LISTENING
             }
         }
 
         override fun onBeginningOfSpeech() {
-            if (isCallActive && !isSpeakerBusy) {
+            if (supervisor.canStartRecognizer()) {
                 _listenState.value = CallListenState.LISTENING
             }
         }
 
-        override fun onRmsChanged(rmsdB: Float) {
-            // آواز کی سطح کے لیے؛ کوئی بیپ یا اسٹیٹ فلپ نہیں
-        }
+        override fun onRmsChanged(rmsdB: Float) = Unit
 
         override fun onBufferReceived(buffer: ByteArray?) = Unit
 
         override fun onEndOfSpeech() {
-            if (!isCallActive) return
+            if (!supervisor.sessionActive) return
             _listenState.value = CallListenState.PROCESSING
-            scheduleNextListen(delayMs = 250L)
         }
 
         override fun onError(error: Int) {
             restoreBeepVolumeIfNeeded()
-            if (!isCallActive) {
+            if (!supervisor.sessionActive) {
                 _listenState.value = CallListenState.IDLE
                 return
             }
 
-            if (isSpeakerBusy) {
+            if (supervisor.speakerBusy) {
                 _listenState.value = CallListenState.PAUSED_FOR_SPEAKER
                 return
             }
 
-            // بار بار آن/آف لوپ روکنے کے لیے ہموار کول ڈاؤن
-            _listenState.value = CallListenState.ERROR_COOLDOWN
-            val cooldownMs = when (error) {
-                SpeechRecognizer.ERROR_NO_MATCH,
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 350L
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 800L
-                else -> 600L
+            // اگر SINGLE_SHOT موڈ میں کمانڈ پہلے ہی جا چکی ہے تو مزید لوپ نہ چلے
+            if (supervisor.mode == MicSessionMode.SINGLE_SHOT && hasDispatchedCurrentSession) {
+                stopCallSession()
+                return
             }
-            scheduleNextListen(delayMs = cooldownMs)
+
+            if (!supervisor.shouldRestartAfterError(error)) {
+                stopCallSession()
+                return
+            }
+
+            // بار بار آن/آف سے بچنے کے لیے پرسکون انتظار/کول ڈاؤن
+            val isSilentTimeout = error == SpeechRecognizer.ERROR_NO_MATCH ||
+                error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+
+            _listenState.value = if (isSilentTimeout) {
+                CallListenState.WAITING_PATIENTLY
+            } else {
+                CallListenState.ERROR_COOLDOWN
+            }
+
+            val delayMs = when (error) {
+                SpeechRecognizer.ERROR_NO_MATCH,
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 1400L
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1600L
+                SpeechRecognizer.ERROR_CLIENT -> 1200L
+                else -> 1300L
+            }
+            scheduleNextListen(delayMs)
         }
 
         override fun onResults(results: Bundle?) {
             restoreBeepVolumeIfNeeded()
             val text = extractBestText(results)
-            if (text.isNotEmpty()) {
-                dispatchCleanUtterance(text)
+            var acceptedText = false
+
+            if (text.isNotEmpty() && supervisor.sessionActive) {
+                acceptedText = dispatchCleanUtterance(text)
             }
 
-            if (isCallActive && !isSpeakerBusy) {
-                scheduleNextListen(delayMs = 200L)
+            if (!supervisor.sessionActive) {
+                _listenState.value = CallListenState.IDLE
+                return
+            }
+
+            if (supervisor.speakerBusy) {
+                _listenState.value = CallListenState.PAUSED_FOR_SPEAKER
+                return
+            }
+
+            if (supervisor.mode == MicSessionMode.SINGLE_SHOT && acceptedText) {
+                // ایک کمانڈ مکمل ہونے پر سیشن سکون سے بند ہو جائے تاکہ بار بار کھلے نہیں
+                mainHandler.postDelayed({
+                    if (supervisor.mode == MicSessionMode.SINGLE_SHOT && !supervisor.speakerBusy) {
+                        stopCallSession()
+                    }
+                }, 150L)
+                return
+            }
+
+            if (supervisor.shouldRestartAfterResult(acceptedText)) {
+                _listenState.value = CallListenState.WAITING_PATIENTLY
+                val nextDelay = if (acceptedText) 1500L else 1200L
+                scheduleNextListen(nextDelay)
+            } else {
+                stopCallSession()
             }
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
-            if (!isCallActive || isSpeakerBusy) return
+            if (!supervisor.canStartRecognizer()) return
             val partial = extractBestText(partialResults)
             if (partial.isNotEmpty()) {
                 onPartialUtterance?.invoke(partial)
@@ -121,12 +214,17 @@ class SanamCallerEngine(
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
     }
 
-    fun startCallSession(muteBeep: Boolean = true) {
+    fun startCallSession(
+        muteBeep: Boolean = true,
+        mode: MicSessionMode = MicSessionMode.SINGLE_SHOT
+    ) {
         muteBeepTemporarily = muteBeep
-        isCallActive = true
+        supervisor.mode = mode
+        supervisor.sessionActive = true
+        hasDispatchedCurrentSession = false
         mainHandler.removeCallbacks(restartRunnable)
 
-        if (isSpeakerBusy) {
+        if (supervisor.speakerBusy) {
             _listenState.value = CallListenState.PAUSED_FOR_SPEAKER
             return
         }
@@ -135,16 +233,22 @@ class SanamCallerEngine(
     }
 
     fun stopCallSession() {
-        isCallActive = false
         mainHandler.removeCallbacks(restartRunnable)
+        supervisor.resetSession()
+        hasDispatchedCurrentSession = false
         destroyRecognizer()
         restoreBeepVolumeIfNeeded()
         _listenState.value = CallListenState.IDLE
     }
 
     fun setSpeakerSpeaking(speaking: Boolean) {
-        isSpeakerBusy = speaking
-        if (!isCallActive) return
+        supervisor.speakerBusy = speaking
+        if (!supervisor.sessionActive) {
+            if (!speaking && _listenState.value == CallListenState.PAUSED_FOR_SPEAKER) {
+                _listenState.value = CallListenState.IDLE
+            }
+            return
+        }
 
         if (speaking) {
             mainHandler.removeCallbacks(restartRunnable)
@@ -152,17 +256,22 @@ class SanamCallerEngine(
             restoreBeepVolumeIfNeeded()
             _listenState.value = CallListenState.PAUSED_FOR_SPEAKER
         } else {
-            _listenState.value = CallListenState.PROCESSING
-            scheduleNextListen(delayMs = 250L)
+            // صنم کے بولنے کے بعد پرسکون وقفہ تاکہ اس کی اپنی آواز دوبارہ نہ سنی جائے
+            if (supervisor.mode == MicSessionMode.SINGLE_SHOT && hasDispatchedCurrentSession) {
+                stopCallSession()
+                return
+            }
+            _listenState.value = CallListenState.WAITING_PATIENTLY
+            scheduleNextListen(delayMs = 750L)
         }
     }
 
     private fun startRecognizerSession() {
-        if (!isCallActive || isSpeakerBusy) return
+        if (!supervisor.canStartRecognizer()) return
         if (!SpeechRecognizer.isRecognitionAvailable(appContext)) return
 
         mainHandler.post {
-            if (!isCallActive || isSpeakerBusy) return@post
+            if (!supervisor.canStartRecognizer()) return@post
 
             destroyRecognizer()
             muteBeepIfNeeded()
@@ -187,14 +296,14 @@ class SanamCallerEngine(
                 recognizer.startListening(intent)
             } catch (_: Exception) {
                 restoreBeepVolumeIfNeeded()
-                scheduleNextListen(delayMs = 600L)
+                scheduleNextListen(delayMs = 1300L)
             }
         }
     }
 
     private fun scheduleNextListen(delayMs: Long) {
         mainHandler.removeCallbacks(restartRunnable)
-        if (isCallActive && !isSpeakerBusy) {
+        if (supervisor.canStartRecognizer()) {
             mainHandler.postDelayed(restartRunnable, delayMs)
         }
     }
@@ -204,15 +313,14 @@ class SanamCallerEngine(
         return matches?.firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
     }
 
-    private fun dispatchCleanUtterance(text: String) {
+    private fun dispatchCleanUtterance(text: String): Boolean {
         val now = System.currentTimeMillis()
-        // ایک ہی جملے کے فوری ڈپلیکیٹ ٹرگر کو روکنے کے لیے مختصر گارڈ
-        if (text.equals(lastDispatchedText, ignoreCase = true) && (now - lastDispatchTimeMs) < 1200L) {
-            return
+        if (supervisor.isDuplicateUtterance(text, now)) {
+            return false
         }
-        lastDispatchedText = text
-        lastDispatchTimeMs = now
+        hasDispatchedCurrentSession = true
         onFinalUtterance(text)
+        return true
     }
 
     private fun muteBeepIfNeeded() {
