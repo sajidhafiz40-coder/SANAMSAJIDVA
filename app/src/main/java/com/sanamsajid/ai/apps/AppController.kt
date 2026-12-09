@@ -14,7 +14,8 @@ import com.sanamsajid.ai.MainActivity
 
 data class CommandExecutionResult(
     val success: Boolean,
-    val spokenReply: String
+    val spokenReply: String,
+    val requestStopAssistant: Boolean = false
 )
 
 interface GlobalControlBridge {
@@ -31,6 +32,10 @@ class AppController(
 
     private val appContext = context.applicationContext
     private val packageManager: PackageManager = appContext.packageManager
+
+    // موجودہ اسکرین یا آخری کھولی گئی ایپ کا ریکارڈ
+    private var currentContextLabel: String = "Sanam"
+    private var lastOpenedPackage: String? = null
 
     private val knownPackages: Map<String, List<String>> = mapOf(
         "youtube" to listOf("com.google.android.youtube"),
@@ -57,7 +62,7 @@ class AppController(
         "یوٹیوب" to "youtube",
         "یو ٹیوب" to "youtube",
         "واٹس ایپ" to "whatsapp",
-        "واٹسएप" to "whatsapp",
+        "واٹسپ" to "whatsapp",
         "کروم" to "chrome",
         "گوگل" to "google",
         "جی میل" to "gmail",
@@ -75,12 +80,14 @@ class AppController(
         "کیمرہ" to "camera"
     )
 
+    fun getCurrentContextLabel(): String = currentContextLabel
+
     fun execute(command: ParsedCommand): CommandExecutionResult? {
         return when (command) {
             is ParsedCommand.OpenApp -> openAppByName(command.appName)
             is ParsedCommand.SearchInApp -> searchInsideApp(command.appName, command.query)
             is ParsedCommand.DeviceAction -> openDeviceAction(command.actionType, command.label)
-            is ParsedCommand.GlobalAction -> handleGlobalAction(command.actionType)
+            is ParsedCommand.GlobalAction -> handleGlobalAction(command.actionType, command.rawText)
             is ParsedCommand.GeneralQuery -> null
         }
     }
@@ -109,6 +116,8 @@ class AppController(
 
         knownPackages[query]?.forEach { pkg ->
             if (launchPackage(pkg)) {
+                currentContextLabel = query
+                lastOpenedPackage = pkg
                 return CommandExecutionResult(
                     success = true,
                     spokenReply = "Mere Sajid, $rawAppName khol rahi hoon."
@@ -137,7 +146,10 @@ class AppController(
         val matchedApp = resolveInfos.firstOrNull { info ->
             val label = normalizeName(info.loadLabel(packageManager)?.toString().orEmpty())
             val pkgName = info.activityInfo?.packageName?.lowercase().orEmpty()
-            label == query || label.contains(query) || query.contains(label).takeIf { label.length >= 3 } == true || pkgName.contains(query.replace(" ", ""))
+            label == query ||
+                label.contains(query) ||
+                (query.contains(label) && label.length >= 3) ||
+                pkgName.contains(query.replace(" ", ""))
         }
 
         if (matchedApp != null) {
@@ -145,6 +157,8 @@ class AppController(
             val displayLabel = matchedApp.loadLabel(packageManager)?.toString()?.trim().orEmpty()
                 .ifEmpty { rawAppName }
             if (launchPackage(pkgName)) {
+                currentContextLabel = displayLabel
+                lastOpenedPackage = pkgName
                 return CommandExecutionResult(
                     success = true,
                     spokenReply = "Mere Sajid, $displayLabel khol rahi hoon."
@@ -177,6 +191,7 @@ class AppController(
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 if (tryStartActivity(ytIntent)) {
+                    currentContextLabel = "youtube"
                     CommandExecutionResult(true, "Mere Sajid, YouTube par $cleanQuery search kar rahi hoon.")
                 } else {
                     val webIntent = Intent(
@@ -184,6 +199,7 @@ class AppController(
                         Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(cleanQuery)}")
                     ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
                     if (tryStartActivity(webIntent)) {
+                        currentContextLabel = "youtube"
                         CommandExecutionResult(true, "Mere Sajid, YouTube par $cleanQuery dikha rahi hoon.")
                     } else {
                         CommandExecutionResult(false, "Mere Sajid, YouTube search kholne mein masla aaya.")
@@ -197,6 +213,7 @@ class AppController(
                     Uri.parse("market://search?q=${Uri.encode(cleanQuery)}&c=apps")
                 ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
                 if (tryStartActivity(storeIntent)) {
+                    currentContextLabel = "play store"
                     CommandExecutionResult(true, "Mere Sajid, Play Store par $cleanQuery dhoond rahi hoon.")
                 } else {
                     val webStore = Intent(
@@ -204,6 +221,7 @@ class AppController(
                         Uri.parse("https://play.google.com/store/search?q=${Uri.encode(cleanQuery)}&c=apps")
                     ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
                     tryStartActivity(webStore)
+                    currentContextLabel = "play store"
                     CommandExecutionResult(true, "Mere Sajid, Play Store par $cleanQuery search kar rahi hoon.")
                 }
             }
@@ -214,6 +232,7 @@ class AppController(
                     Uri.parse("geo:0,0?q=${Uri.encode(cleanQuery)}")
                 ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
                 if (tryStartActivity(mapIntent)) {
+                    currentContextLabel = "maps"
                     CommandExecutionResult(true, "Mere Sajid, Maps par $cleanQuery dikha rahi hoon.")
                 } else {
                     CommandExecutionResult(false, "Mere Sajid, Maps par $cleanQuery khol nahi saki.")
@@ -226,6 +245,7 @@ class AppController(
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 if (tryStartActivity(webSearch)) {
+                    currentContextLabel = appKey.ifEmpty { "search" }
                     CommandExecutionResult(true, "Mere Sajid, $rawAppName par $cleanQuery search kar rahi hoon.")
                 } else {
                     val fallbackBrowser = Intent(
@@ -233,6 +253,7 @@ class AppController(
                         Uri.parse("https://www.google.com/search?q=${Uri.encode(cleanQuery)}")
                     ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
                     if (tryStartActivity(fallbackBrowser)) {
+                        currentContextLabel = "browser"
                         CommandExecutionResult(true, "Mere Sajid, $cleanQuery search kar rahi hoon.")
                     } else {
                         CommandExecutionResult(false, "Mere Sajid, search kholne mein masla aaya.")
@@ -242,13 +263,27 @@ class AppController(
         }
     }
 
-    private fun handleGlobalAction(actionType: GlobalControlType): CommandExecutionResult {
+    private fun handleGlobalAction(actionType: GlobalControlType, rawText: String): CommandExecutionResult {
+        val wantsSelfClose = Regex(
+            pattern = "(?:\\b(?:khud band|band ho jao|chup raho|khamosh raho|stop sanam|close sanam)\\b|خود بند ہو جاؤ|بند ہو جاؤ|خاموش رہو)",
+            option = RegexOption.IGNORE_CASE
+        ).containsMatchIn(rawText.lowercase())
+
+        if (wantsSelfClose) {
+            return CommandExecutionResult(
+                success = true,
+                spokenReply = "Mere Sajid, main ab khamosh ho rahi hoon.",
+                requestStopAssistant = true
+            )
+        }
+
         return when (actionType) {
             GlobalControlType.RETURN_TO_SANAM -> {
                 val intent = Intent(appContext, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }
                 if (tryStartActivity(intent)) {
+                    currentContextLabel = "Sanam"
                     CommandExecutionResult(true, "Mere Sajid, main apni screen par wapas aa gayi hoon.")
                 } else {
                     CommandExecutionResult(false, "Mere Sajid, apni screen par wapas aane mein masla aaya.")
@@ -257,6 +292,7 @@ class AppController(
 
             GlobalControlType.HOME -> {
                 if (globalControlBridge?.isServiceConnected() == true && globalControlBridge.performGlobalHome()) {
+                    currentContextLabel = "Home"
                     CommandExecutionResult(true, "Mere Sajid, home screen par ja rahi hoon.")
                 } else {
                     val homeIntent = Intent(Intent.ACTION_MAIN).apply {
@@ -264,6 +300,7 @@ class AppController(
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     if (tryStartActivity(homeIntent)) {
+                        currentContextLabel = "Home"
                         CommandExecutionResult(true, "Mere Sajid, home screen par ja rahi hoon.")
                     } else {
                         CommandExecutionResult(false, "Mere Sajid, home screen kholne mein masla aaya.")
@@ -271,13 +308,26 @@ class AppController(
                 }
             }
 
-            GlobalControlType.BACK, GlobalControlType.CLOSE_CURRENT -> {
+            GlobalControlType.BACK -> {
                 if (globalControlBridge?.isServiceConnected() == true && globalControlBridge.performGlobalBack()) {
-                    CommandExecutionResult(true, "Mere Sajid, peeche ja rahi hoon.")
+                    CommandExecutionResult(true, "Mere Sajid, $currentContextLabel se peeche ja rahi hoon.")
                 } else {
                     CommandExecutionResult(
                         success = false,
-                        spokenReply = "Mere Sajid, peeche ya band karne ke liye Accessibility Service on hona zaroori hai."
+                        spokenReply = "Mere Sajid, peeche jaane ke liye Accessibility Service on hona zaroori hai."
+                    )
+                }
+            }
+
+            GlobalControlType.CLOSE_CURRENT -> {
+                if (globalControlBridge?.isServiceConnected() == true && globalControlBridge.performGlobalBack()) {
+                    val closedLabel = currentContextLabel
+                    currentContextLabel = "Sanam"
+                    CommandExecutionResult(true, "Mere Sajid, $closedLabel band kar rahi hoon.")
+                } else {
+                    CommandExecutionResult(
+                        success = false,
+                        spokenReply = "Mere Sajid, band karne ke liye Accessibility Service on hona zaroori hai."
                     )
                 }
             }
@@ -325,6 +375,7 @@ class AppController(
 
         return try {
             appContext.startActivity(intent)
+            currentContextLabel = label
             CommandExecutionResult(
                 success = true,
                 spokenReply = "Mere Sajid, $label khol rahi hoon."
