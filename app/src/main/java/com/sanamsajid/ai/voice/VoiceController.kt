@@ -2,6 +2,8 @@ package com.sanamsajid.ai.voice
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -28,10 +30,12 @@ class VoiceController(private val context: Context) {
     val uiState: StateFlow<VoiceUiState> = _uiState.asStateFlow()
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var speechRecognizer: SpeechRecognizer? = null
     private var activeLanguageTag: String = "ur-PK"
     private var manualStopRequested: Boolean = false
     private var isReleased: Boolean = false
+    private var allowAutoRestartWhenNotFocused: Boolean = false
 
     private val restartRunnable = Runnable {
         if (!isReleased &&
@@ -44,6 +48,10 @@ class VoiceController(private val context: Context) {
         }
     }
 
+    private val restoreAudioRunnable = Runnable {
+        unmuteBeepStreams()
+    }
+
     fun isAvailable(): Boolean {
         return SpeechRecognizer.isRecognitionAvailable(context)
     }
@@ -52,14 +60,20 @@ class VoiceController(private val context: Context) {
         manualStopRequested = !enabled
         if (!enabled) {
             mainHandler.removeCallbacks(restartRunnable)
+            mainHandler.removeCallbacks(restoreAudioRunnable)
+            unmuteBeepStreams()
         }
         _uiState.value = _uiState.value.copy(
             isAutoRestartEnabled = enabled,
             statusMessage = if (enabled) "Auto-listen active" else "Tap mic below to speak"
         )
         if (enabled && !_uiState.value.isPausedForSpeech && !_uiState.value.isListening && !isReleased) {
-            scheduleRestart(250L)
+            scheduleRestart(350L)
         }
+    }
+
+    fun setBackgroundAutoRestartAllowed(allowed: Boolean) {
+        allowAutoRestartWhenNotFocused = allowed
     }
 
     fun setPausedForSpeech(paused: Boolean) {
@@ -74,7 +88,7 @@ class VoiceController(private val context: Context) {
                 )
             }
         } else if (!isReleased && !manualStopRequested && _uiState.value.isAutoRestartEnabled) {
-            scheduleRestart(450L)
+            scheduleRestart(500L)
         }
     }
 
@@ -100,10 +114,12 @@ class VoiceController(private val context: Context) {
         if (isReleased || _uiState.value.isPausedForSpeech) return
 
         destroyRecognizerOnly()
+        muteBeepStreamsTemporarily()
 
         val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
+                mainHandler.postDelayed(restoreAudioRunnable, 300L)
                 _uiState.value = _uiState.value.copy(
                     isListening = true,
                     errorMessage = null,
@@ -112,6 +128,7 @@ class VoiceController(private val context: Context) {
             }
 
             override fun onBeginningOfSpeech() {
+                unmuteBeepStreams()
                 _uiState.value = _uiState.value.copy(
                     isListening = true,
                     statusMessage = "Voice detected..."
@@ -130,6 +147,7 @@ class VoiceController(private val context: Context) {
             }
 
             override fun onError(error: Int) {
+                mainHandler.postDelayed(restoreAudioRunnable, 200L)
                 val message = mapSpeechError(error)
                 val shouldAutoRetry = !manualStopRequested &&
                     !isReleased &&
@@ -140,21 +158,23 @@ class VoiceController(private val context: Context) {
 
                 _uiState.value = _uiState.value.copy(
                     isListening = false,
-                    errorMessage = message,
-                    statusMessage = if (shouldAutoRetry) "Dobara sunne ki tayari..." else "Tap mic below to speak"
+                    errorMessage = if (shouldAutoRetry && error == SpeechRecognizer.ERROR_NO_MATCH) null else message,
+                    statusMessage = if (shouldAutoRetry) "Silent auto-listen..." else "Tap mic below to speak"
                 )
 
                 if (shouldAutoRetry) {
                     val delay = when (error) {
                         SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
-                        SpeechRecognizer.ERROR_SERVER -> 1100L
-                        else -> 650L
+                        SpeechRecognizer.ERROR_SERVER -> 1400L
+                        SpeechRecognizer.ERROR_NO_MATCH -> 1200L
+                        else -> 900L
                     }
                     scheduleRestart(delay)
                 }
             }
 
             override fun onResults(results: Bundle?) {
+                mainHandler.postDelayed(restoreAudioRunnable, 200L)
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val bestMatch = matches?.firstOrNull()?.trim().orEmpty()
                 _uiState.value = _uiState.value.copy(
@@ -168,7 +188,7 @@ class VoiceController(private val context: Context) {
                     _uiState.value.isAutoRestartEnabled &&
                     !_uiState.value.isPausedForSpeech
                 ) {
-                    scheduleRestart(700L)
+                    scheduleRestart(900L)
                 }
             }
 
@@ -208,12 +228,45 @@ class VoiceController(private val context: Context) {
         try {
             recognizer.startListening(intent)
         } catch (e: Exception) {
+            mainHandler.postDelayed(restoreAudioRunnable, 150L)
             destroyRecognizerOnly()
             _uiState.value = _uiState.value.copy(
                 isListening = false,
                 errorMessage = "Microphone start nahi ho saka.",
                 statusMessage = "Tap mic below to speak"
             )
+        }
+    }
+
+    private fun muteBeepStreamsTemporarily() {
+        val manager = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                manager.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
+                manager.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
+            } else {
+                @Suppress("DEPRECATION")
+                manager.setStreamMute(AudioManager.STREAM_NOTIFICATION, true)
+                @Suppress("DEPRECATION")
+                manager.setStreamMute(AudioManager.STREAM_SYSTEM, true)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unmuteBeepStreams() {
+        val manager = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                manager.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0)
+                manager.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0)
+            } else {
+                @Suppress("DEPRECATION")
+                manager.setStreamMute(AudioManager.STREAM_NOTIFICATION, false)
+                @Suppress("DEPRECATION")
+                manager.setStreamMute(AudioManager.STREAM_SYSTEM, false)
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -237,6 +290,8 @@ class VoiceController(private val context: Context) {
         if (disableAutoRestart) {
             manualStopRequested = true
             mainHandler.removeCallbacks(restartRunnable)
+            mainHandler.removeCallbacks(restoreAudioRunnable)
+            unmuteBeepStreams()
         }
         destroyRecognizerOnly()
         _uiState.value = _uiState.value.copy(
@@ -270,6 +325,8 @@ class VoiceController(private val context: Context) {
         isReleased = true
         manualStopRequested = true
         mainHandler.removeCallbacks(restartRunnable)
+        mainHandler.removeCallbacks(restoreAudioRunnable)
+        unmuteBeepStreams()
         destroyRecognizerOnly()
     }
 }
