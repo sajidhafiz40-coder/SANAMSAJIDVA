@@ -52,7 +52,7 @@ sealed interface ParsedCommand {
 class AppCommandParser {
 
     private val openVerbsRegex = Regex(
-        pattern = "(?:\\b(?:kholo|khol|open|chalao|chala|start|launch|dikhao|dikha|on karo|on kar)\\b|کھولو|کھول|چلاؤ|چلا|دکھاؤ)",
+        pattern = "(?:\\b(?:kholo|khol|open|chalao|chala|start|launch|dikhao|dikha|on karo|on kar|dekhna hai|dekhna chahta hoon|dekhna chahti hoon|dekhna hai mujhe|chalana hai)\\b|کھولو|کھول|چلاؤ|چلا|دکھاؤ|دیکھنا ہے|دیکھنا چاہتا ہوں|چلانا ہے)",
         option = RegexOption.IGNORE_CASE
     )
 
@@ -62,8 +62,35 @@ class AppCommandParser {
     )
 
     private val fillerWordsRegex = Regex(
-        pattern = "(?:\\b(?:please|plz|zara|abhi|jaldi|meri|mera|mere|wali|app|application|ko|ki|ka|ke|karo|kar|do|dena|de|par|per|mein|main|me)\\b|پلیز|ذرا|ابھی|جلدی|میری|میرا|ایپ|کو|کی|کا|کے|کرو|کر|دو|پر|میں)",
+        pattern = "(?:\\b(?:sanam|mere|meri|mera|mujhe|mujhko|woh|wo|ye|yeh|please|plz|zara|abhi|jaldi|wali|app|application|ko|ki|ka|ke|se|say|karo|kar|do|dena|de|par|per|mein|main|me|chahta|chahti|hoon|hun|hai|hain)\\b|صنم|مجھے|وہ|یہ|پلیز|ذرا|ابھی|جلدی|میری|میرا|ایپ|کو|کی|کا|کے|سے|کرو|کر|دو|پر|میں|چاہتا ہوں|ہے)",
         option = RegexOption.IGNORE_CASE
+    )
+
+    private val knownAppAliases = mapOf(
+        "youtube" to "youtube",
+        "یوٹیوب" to "youtube",
+        "یو ٹیوب" to "youtube",
+        "facebook" to "facebook",
+        "فیس بک" to "facebook",
+        "fb" to "facebook",
+        "instagram" to "instagram",
+        "انسٹاگرام" to "instagram",
+        "insta" to "instagram",
+        "whatsapp" to "whatsapp",
+        "واٹس ایپ" to "whatsapp",
+        "واٹسپ" to "whatsapp",
+        "tiktok" to "tiktok",
+        "ٹک ٹاک" to "tiktok",
+        "google" to "google",
+        "گوگل" to "google",
+        "chrome" to "chrome",
+        "کروم" to "chrome",
+        "play store" to "play store",
+        "پلے سٹور" to "play store",
+        "maps" to "maps",
+        "میپس" to "maps",
+        "telegram" to "telegram",
+        "ٹیلیگرام" to "telegram"
     )
 
     fun parse(spokenText: String): ParsedCommand {
@@ -78,7 +105,7 @@ class AppCommandParser {
             .replace(Regex("\\s+"), " ")
             .trim()
 
-        // 1. گلوبل کنٹرول (Back, Home, Recents, Band karo, Sanam ki screen par wapsi)
+        // 1. گلوبل کنٹرول (Back, Home, Recents, Close/Band, Sanam ki screen par wapsi)
         detectGlobalAction(normalized, original)?.let { return it }
 
         // 2. ڈیوائس سیٹنگز اور عام سسٹم اسکرینز کی پہچان
@@ -87,15 +114,14 @@ class AppCommandParser {
         // 3. ایپ کے اندر سرچ کی کمانڈ
         detectSearchInApp(normalized, original)?.let { return it }
 
-        // 4. ایپ کھولنے کی کمانڈ کی پہچان
+        // 4. ایپ کھولنے یا دیکھنے کی کمانڈ کی پہچان
         if (openVerbsRegex.containsMatchIn(normalized)) {
-            val cleanedTarget = normalized
-                .replace(openVerbsRegex, " ")
-                .replace(fillerWordsRegex, " ")
-                .replace(Regex("\\s+"), " ")
-                .trim()
+            val cleanedTarget = cleanTargetName(
+                normalized
+                    .replace(openVerbsRegex, " ")
+            )
 
-            if (cleanedTarget.isNotEmpty() && cleanedTarget.length <= 40) {
+            if (cleanedTarget.isNotEmpty() && cleanedTarget.length <= 45) {
                 return ParsedCommand.OpenApp(
                     appName = cleanedTarget,
                     rawText = original
@@ -103,13 +129,22 @@ class AppCommandParser {
             }
         }
 
-        // 5. اگر کوئی کمانڈ نہ ہو تو عام گفتگو/سوال کے طور پر بھیجنا
+        // اگر جملہ صرف کسی جانی پہچانی ایپ کا نام اور "کھولو/دیکھنا" کے بغیر بھی مختصر ہو تو احتیاط سے دیکھیں
+        val directApp = findKnownApp(normalized)
+        if (directApp != null && normalized.split(" ").size <= 4 && !searchKeywordsRegex.containsMatchIn(normalized)) {
+            return ParsedCommand.OpenApp(
+                appName = directApp,
+                rawText = original
+            )
+        }
+
+        // 5. اگر کوئی واضح ایکشن کمانڈ نہ ہو تو عام گفتگو/سوال کے طور پر بھیجنا
         return ParsedCommand.GeneralQuery(text = original, rawText = original)
     }
 
     private fun detectGlobalAction(normalized: String, rawText: String): ParsedCommand.GlobalAction? {
         val wantsSanamScreen = Regex(
-            pattern = "(?:\\b(?:apni screen|meri screen|sanam screen|sanam par|sanam wapas|sanam ko lao|wapas sanam)\\b|اپنی سکرین|اپنی اسکرین|صنم واپس|صنم پر)",
+            pattern = "(?:\\b(?:apni screen|meri screen|sanam screen|sanam par|sanam wapas|sanam ko lao|wapas sanam|sanam khud band|khud band ho jao|band ho jao|chup raho|khamosh raho)\\b|اپنی سکرین|اپنی اسکرین|صنم واپس|صنم پر|خود بند ہو جاؤ|بند ہو جاؤ|خاموش رہو)",
             option = RegexOption.IGNORE_CASE
         ).containsMatchIn(normalized)
         if (wantsSanamScreen) {
@@ -133,7 +168,7 @@ class AppCommandParser {
         }
 
         val wantsBack = Regex(
-            pattern = "(?:\\b(?:go back|step back|back karo|back kar|back jao|back aao|wapas aao|wapas jao|wapas kar|peeche jao|peeche aao|peeche karo|piche jao|piche karo)\\b|بیک کرو|بیک|واپس آؤ|واپس جاؤ|واپس|پیچھے جاؤ|پیچھے آؤ|پیچھے)",
+            pattern = "(?:\\b(?:go back|step back|back karo|back kar|back jao|back aao|wapas aao|wapas jao|wapas kar|peeche jao|peeche aao|peeche karo|piche jao|piche karo|se wapas|say wapas)\\b|بیک کرو|بیک|واپس آؤ|واپس جاؤ|واپس|پیچھے جاؤ|پیچھے آؤ|پیچھے|سے واپس)",
             option = RegexOption.IGNORE_CASE
         ).containsMatchIn(normalized) || normalized == "back" || normalized == "wapas" || normalized == "peeche" || normalized == "piche"
         if (wantsBack) {
@@ -156,22 +191,7 @@ class AppCommandParser {
             return null
         }
 
-        val knownApps = listOf(
-            "youtube", "یوٹیوب",
-            "google", "گوگل",
-            "chrome", "کروم",
-            "play store", "پلے سٹور",
-            "maps", "میپس",
-            "whatsapp", "واٹس ایپ",
-            "instagram", "انسٹاگرام",
-            "facebook", "فیس بک",
-            "tiktok", "ٹک ٹاک",
-            "telegram", "ٹیلیگرام"
-        )
-
-        val matchedApp = knownApps.firstOrNull { app ->
-            normalized.contains(app, ignoreCase = true)
-        } ?: "google"
+        val matchedApp = findKnownApp(normalized) ?: "google"
 
         val cleanedQuery = normalized
             .replace(searchKeywordsRegex, " ")
@@ -185,22 +205,8 @@ class AppCommandParser {
             return null
         }
 
-        val displayApp = when (matchedApp) {
-            "یوٹیوب" -> "youtube"
-            "گوگل" -> "google"
-            "کروم" -> "chrome"
-            "پلے سٹور" -> "play store"
-            "میپس" -> "maps"
-            "واٹس ایپ" -> "whatsapp"
-            "انسٹاگرام" -> "instagram"
-            "فیس بک" -> "facebook"
-            "ٹک ٹاک" -> "tiktok"
-            "ٹیلیگرام" -> "telegram"
-            else -> matchedApp
-        }
-
         return ParsedCommand.SearchInApp(
-            appName = displayApp,
+            appName = matchedApp,
             query = cleanedQuery,
             rawText = rawText
         )
@@ -237,5 +243,24 @@ class AppCommandParser {
 
             else -> null
         }
+    }
+
+    private fun findKnownApp(text: String): String? {
+        for ((alias, canonical) in knownAppAliases) {
+            if (text.contains(alias, ignoreCase = true)) {
+                return canonical
+            }
+        }
+        return null
+    }
+
+    private fun cleanTargetName(rawTarget: String): String {
+        val known = findKnownApp(rawTarget)
+        if (known != null) return known
+
+        return rawTarget
+            .replace(fillerWordsRegex, " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
     }
 }
