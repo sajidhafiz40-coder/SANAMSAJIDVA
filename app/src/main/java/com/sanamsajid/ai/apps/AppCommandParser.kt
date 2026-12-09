@@ -52,17 +52,17 @@ sealed interface ParsedCommand {
 class AppCommandParser {
 
     private val openVerbsRegex = Regex(
-        pattern = "\\b(kholo|khol|open|chalao|chala|start|launch|dikhao|dikha|on karo|on kar|کھولو|کھول|چلاؤ|چلا|دکھاؤ)\\b",
+        pattern = "(?:\\b(?:kholo|khol|open|chalao|chala|start|launch|dikhao|dikha|on karo|on kar)\\b|کھولو|کھول|چلاؤ|چلا|دکھاؤ)",
         option = RegexOption.IGNORE_CASE
     )
 
     private val searchKeywordsRegex = Regex(
-        pattern = "\\b(search|find|dhoondo|dhoond|talash|dekho|dekh|سرچ|ڈھونڈو|تلاش)\\b",
+        pattern = "(?:\\b(?:search|find|dhoondo|dhoond|talash|dekho|dekh)\\b|سرچ|ڈھونڈو|تلاش)",
         option = RegexOption.IGNORE_CASE
     )
 
     private val fillerWordsRegex = Regex(
-        pattern = "\\b(please|plz|zara|abhi|jaldi|meri|mera|mere|wali|app|application|ko|ki|ka|ke|karo|kar|do|dena|de|par|per|mein|main|me|پلیز|ذرا|ابھی|جلدی|میری|میرا|ایپ|کو|کی|کا|کے|کرو|کر|دو|پر|میں)\\b",
+        pattern = "(?:\\b(?:please|plz|zara|abhi|jaldi|meri|mera|mere|wali|app|application|ko|ki|ka|ke|karo|kar|do|dena|de|par|per|mein|main|me)\\b|پلیز|ذرا|ابھی|جلدی|میری|میرا|ایپ|کو|کی|کا|کے|کرو|کر|دو|پر|میں)",
         option = RegexOption.IGNORE_CASE
     )
 
@@ -84,7 +84,7 @@ class AppCommandParser {
         // 2. ڈیوائس سیٹنگز اور عام سسٹم اسکرینز کی پہچان
         detectDeviceAction(normalized, original)?.let { return it }
 
-        // 3. ایپ کے اندر سرچ کی کمانڈ (مثلاً "YouTube par naat search karo")
+        // 3. ایپ کے اندر سرچ کی کمانڈ
         detectSearchInApp(normalized, original)?.let { return it }
 
         // 4. ایپ کھولنے کی کمانڈ کی پہچان
@@ -109,7 +109,7 @@ class AppCommandParser {
 
     private fun detectGlobalAction(normalized: String, rawText: String): ParsedCommand.GlobalAction? {
         val wantsSanamScreen = Regex(
-            pattern = "\\b(apni screen|meri screen|sanam screen|sanam par|sanam wapas|sanam ko lao|wapas sanam|اپنی سکرین|صنم واپس|صنم پر)\\b",
+            pattern = "(?:\\b(?:apni screen|meri screen|sanam screen|sanam par|sanam wapas|sanam ko lao|wapas sanam)\\b|اپنی سکرین|اپنی اسکرین|صنم واپس|صنم پر)",
             option = RegexOption.IGNORE_CASE
         ).containsMatchIn(normalized)
         if (wantsSanamScreen) {
@@ -117,7 +117,7 @@ class AppCommandParser {
         }
 
         val wantsHome = Regex(
-            pattern = "\\b(home screen|home jao|home aao|ghar jao|ہوم سکرین|ہوم جاؤ)\\b",
+            pattern = "(?:\\b(?:home screen|home jao|home aao|ghar jao|go home)\\b|ہوم سکرین|ہوم اسکرین|ہوم جاؤ|ہوم)",
             option = RegexOption.IGNORE_CASE
         ).containsMatchIn(normalized) || normalized == "home"
         if (wantsHome) {
@@ -125,7 +125,7 @@ class AppCommandParser {
         }
 
         val wantsRecents = Regex(
-            pattern = "\\b(recent apps|recents|overview|pichli apps|ریسنٹ ایپس)\\b",
+            pattern = "(?:\\b(?:recent apps|recents|recent|overview|pichli apps)\\b|ریسنٹ ایپس|ریسنٹ|پچھلی ایپس)",
             option = RegexOption.IGNORE_CASE
         ).containsMatchIn(normalized)
         if (wantsRecents) {
@@ -133,15 +133,15 @@ class AppCommandParser {
         }
 
         val wantsBack = Regex(
-            pattern = "\\b(back karo|back kar|wapas aao|wapas jao|peeche jao|peeche aao|بیک کرو|واپس آؤ|واپس جاؤ|پیچھے جاؤ)\\b",
+            pattern = "(?:\\b(?:go back|step back|back karo|back kar|back jao|back aao|wapas aao|wapas jao|wapas kar|peeche jao|peeche aao|peeche karo|piche jao|piche karo)\\b|بیک کرو|بیک|واپس آؤ|واپس جاؤ|واپس|پیچھے جاؤ|پیچھے آؤ|پیچھے)",
             option = RegexOption.IGNORE_CASE
-        ).containsMatchIn(normalized) || normalized == "back" || normalized == "wapas"
+        ).containsMatchIn(normalized) || normalized == "back" || normalized == "wapas" || normalized == "peeche" || normalized == "piche"
         if (wantsBack) {
             return ParsedCommand.GlobalAction(GlobalControlType.BACK, rawText)
         }
 
         val wantsClose = Regex(
-            pattern = "\\b(band karo|band kar|close karo|close kar|exit karo|بند کرو|بند کر|کلوز کرو)\\b",
+            pattern = "(?:\\b(?:band karo|band kar|close karo|close kar|exit karo|close app)\\b|بند کرو|بند کر|کلوز کرو)",
             option = RegexOption.IGNORE_CASE
         ).containsMatchIn(normalized)
         if (wantsClose) {
@@ -170,13 +170,13 @@ class AppCommandParser {
         )
 
         val matchedApp = knownApps.firstOrNull { app ->
-            Regex("\\b${Regex.escape(app)}\\b", RegexOption.IGNORE_CASE).containsMatchIn(normalized)
+            normalized.contains(app, ignoreCase = true)
         } ?: "google"
 
         val cleanedQuery = normalized
             .replace(searchKeywordsRegex, " ")
             .replace(openVerbsRegex, " ")
-            .replace(Regex("\\b${Regex.escape(matchedApp)}\\b", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex(Regex.escape(matchedApp), RegexOption.IGNORE_CASE), " ")
             .replace(fillerWordsRegex, " ")
             .replace(Regex("\\s+"), " ")
             .trim()
