@@ -8,48 +8,35 @@ data class GeminiModelOption(
 )
 
 object GeminiModelCatalog {
-    // یہاں ضرورت کے مطابق مزید ماڈلز شامل یا اپڈیٹ کیے جا سکتے ہیں
     val availableModels: List<GeminiModelOption> = listOf(
         GeminiModelOption(
-            id = "gemini-2.5-flash",
-            displayName = "Gemini 2.5 Flash",
-            description = "Tez aur rozmarra voice baat-cheet wa actions ke liye behtar",
+            id = "gemini-3.8-flash",
+            displayName = "gemini-3.8-flash (Flash)",
+            description = "Tez jawab aur rozmarra voice baat-cheet / actions ke liye",
             isRecommended = true
         ),
         GeminiModelOption(
-            id = "gemini-2.5-flash-lite",
-            displayName = "Gemini 2.5 Flash-Lite",
-            description = "Bahut kam latency aur mukhtasar/tez jawab ke liye",
+            id = "gemini-4-hydrogen",
+            displayName = "gemini-4-hydrogen (Free / Fast)",
+            description = "Fast aur mukhtasar/tez response ke liye",
             isRecommended = false
         ),
         GeminiModelOption(
-            id = "gemini-2.5-pro",
-            displayName = "Gemini 2.5 Pro",
-            description = "Gehri samajh aur pechida hadayat samajhne ke liye",
+            id = "gemini-3.5-flash-lite",
+            displayName = "gemini-3.5-flash-lite (Lite)",
+            description = "Kam latency aur halka/tez jawab ke liye",
             isRecommended = false
         ),
         GeminiModelOption(
-            id = "gemini-2.0-flash",
-            displayName = "Gemini 2.0 Flash",
-            description = "Tez jawab aur aam voice guftagu ke liye",
+            id = "gemini-4-neon",
+            displayName = "gemini-4-neon (Deeper)",
+            description = "Gehri samajh aur behtar context ke liye",
             isRecommended = false
         ),
         GeminiModelOption(
-            id = "gemini-2.0-flash-lite",
-            displayName = "Gemini 2.0 Flash-Lite",
-            description = "Halka aur tez response model",
-            isRecommended = false
-        ),
-        GeminiModelOption(
-            id = "gemini-1.5-flash",
-            displayName = "Gemini 1.5 Flash",
-            description = "Aam guftagu aur mukhtasar jawab ke liye",
-            isRecommended = false
-        ),
-        GeminiModelOption(
-            id = "gemini-1.5-pro",
-            displayName = "Gemini 1.5 Pro",
-            description = "Tafseeli samajh aur gehre jawab ke liye",
+            id = "gemini-4-argon",
+            displayName = "gemini-4-argon (Reasoning)",
+            description = "Gehri soch, logic aur pechida hadayat ke liye",
             isRecommended = false
         )
     )
@@ -90,7 +77,6 @@ data class ElevenLabsVoiceConfig(
 }
 
 data class DynamicActionGuide(
-    // صارف مستقبل میں ایپ کی سیٹنگز سے نئے ایکشنز/ٹریگرز یہاں بیان کر سکے گا
     val customActionsSummary: String = """
         - OPEN_APP: Kisi app ya feature ko kholne ki darkhwast (target mein app ya feature ka naam dein).
         - STOP_ASSISTANT: Voice session ya assistant ko rokne/khamosh karne ki darkhwast.
