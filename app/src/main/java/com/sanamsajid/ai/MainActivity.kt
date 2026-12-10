@@ -29,7 +29,6 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,7 +58,6 @@ import com.sanamsajid.ai.brain.SanamGeminiEngine
 import com.sanamsajid.ai.brain.SanamPersonaConfig
 import com.sanamsajid.ai.voice.SanamSpeaker
 import com.sanamsajid.ai.voice.VoiceController
-import kotlinx.coroutines.launch
 import java.io.File
 
 private const val GREETING_TEXT = "Assalam-o-Alaikum Sajid, aap ki Sanam hazir hai."
@@ -85,7 +83,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun SanamAssistantScreen() {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
 
     var selectedLanguageTag by remember { mutableStateOf("ur-PK") }
     var autoListenEnabled by remember { mutableStateOf(false) }
@@ -111,12 +108,12 @@ fun SanamAssistantScreen() {
     val voiceState by voiceController.uiState.collectAsState()
     val listenState by voiceController.listenState.collectAsState()
     val isSpeakingByTts by speaker.isSpeaking.collectAsState()
+
     var isPlayingElevenAudio by remember { mutableStateOf(false) }
     var isBrainThinking by remember { mutableStateOf(false) }
     val isSpeaking = isSpeakingByTts || isPlayingElevenAudio
 
     val isAccessibilityConnected by SanamAccessibilityService.isConnected.collectAsState()
-
     val activeBridge = remember(isAccessibilityConnected) {
         if (isAccessibilityConnected) SanamAccessibilityService.instance else null
     }
@@ -124,17 +121,17 @@ fun SanamAssistantScreen() {
         AppController(context, activeBridge)
     }
 
-    val mediaPlayerRef = remember { mutableStateOf<MediaPlayer?>(null) }
+    val mediaPlayerHolder = remember { arrayOfNulls<MediaPlayer>(1) }
 
     fun stopElevenAudio() {
         try {
-            mediaPlayerRef.value?.let { mp ->
+            mediaPlayerHolder[0]?.let { mp ->
                 if (mp.isPlaying) mp.stop()
                 mp.release()
             }
         } catch (_: Exception) {
         } finally {
-            mediaPlayerRef.value = null
+            mediaPlayerHolder[0] = null
             isPlayingElevenAudio = false
         }
     }
@@ -170,23 +167,19 @@ fun SanamAssistantScreen() {
         } else {
             pendingAutoAfterPermission = false
             autoListenEnabled = false
-            val deniedMsg = "$activeAddressName, awaaz sunne ke liye microphone permission zaroori hai."
-            replyText = deniedMsg
+            replyText = "$activeAddressName, awaaz sunne ke liye microphone permission zaroori hai."
             voiceController.setStatusNote("Microphone permission denied")
         }
     }
 
-    // کالر انجن کی حالت کو VoiceController UI اسٹیٹ کے ساتھ ہم آہنگ رکھنا
     LaunchedEffect(listenState, voiceController) {
         voiceController.syncListenState(listenState)
     }
 
-    // جب صنم بولے تو مائیک کو عارضی طور پر روکنا اور بولنے کے بعد بحال کرنا
     LaunchedEffect(isSpeaking, voiceController) {
         voiceController.setPausedForSpeech(isSpeaking)
     }
 
-    // فائنل مکمل جملوں کا بہاؤ جو اب نئے Gemini دماغ اور ActionBridge سے گزرتا ہے
     LaunchedEffect(voiceController, actionBridge, appController, commandParser, speaker) {
         voiceController.finalUtterances.collect { heardText ->
             val heard = heardText.trim()
@@ -204,8 +197,7 @@ fun SanamAssistantScreen() {
                     }
 
                     override fun onOpenApp(target: String, decision: SanamBrainDecision): Boolean {
-                        val queryText = target.ifBlank { heard }
-                        val parsed = commandParser.parse(queryText)
+                        val parsed = commandParser.parse(target.ifBlank { heard })
                         val result = appController.execute(parsed)
                         if (result?.spokenReply?.isNotBlank() == true) {
                             replyText = result.spokenReply
@@ -234,10 +226,10 @@ fun SanamAssistantScreen() {
                         target: String,
                         decision: SanamBrainDecision
                     ): Boolean {
-                        val combinedQuery = listOf(actionName, target, heard)
+                        val combined = listOf(actionName, target, heard)
                             .filter { it.isNotBlank() }
                             .joinToString(" ")
-                        val parsed = commandParser.parse(combinedQuery)
+                        val parsed = commandParser.parse(combined)
                         val result = appController.execute(parsed)
                         if (result?.spokenReply?.isNotBlank() == true) {
                             replyText = result.spokenReply
@@ -261,17 +253,13 @@ fun SanamAssistantScreen() {
                                 voiceController.setPausedForSpeech(true)
                                 setOnCompletionListener { mp ->
                                     mp.release()
-                                    if (mediaPlayerRef.value === mp) {
-                                        mediaPlayerRef.value = null
-                                    }
+                                    if (mediaPlayerHolder[0] === mp) mediaPlayerHolder[0] = null
                                     isPlayingElevenAudio = false
                                     voiceController.setPausedForSpeech(isSpeakingByTts)
                                 }
                                 setOnErrorListener { mp, _, _ ->
                                     mp.release()
-                                    if (mediaPlayerRef.value === mp) {
-                                        mediaPlayerRef.value = null
-                                    }
+                                    if (mediaPlayerHolder[0] === mp) mediaPlayerHolder[0] = null
                                     isPlayingElevenAudio = false
                                     if (decision.spokenReply.isNotBlank()) {
                                         speaker.speak(decision.spokenReply, "hi-IN")
@@ -281,7 +269,7 @@ fun SanamAssistantScreen() {
                                 prepare()
                                 start()
                             }
-                            mediaPlayerRef.value = player
+                            mediaPlayerHolder[0] = player
                         } catch (_: Exception) {
                             isPlayingElevenAudio = false
                             if (decision.spokenReply.isNotBlank()) {
@@ -297,11 +285,7 @@ fun SanamAssistantScreen() {
                     }
                 }
 
-                val decision = actionBridge.handleUtterance(
-                    userText = heard,
-                    listener = listener
-                )
-
+                val decision = actionBridge.handleUtterance(userText = heard, listener = listener)
                 if (decision.actionType == SanamActionType.STOP_ASSISTANT) {
                     autoListenEnabled = false
                     voiceController.stopListening(keepText = true, disableAutoRestart = true)
@@ -313,9 +297,7 @@ fun SanamAssistantScreen() {
     }
 
     DisposableEffect(voiceController) {
-        onDispose {
-            voiceController.release()
-        }
+        onDispose { voiceController.release() }
     }
 
     DisposableEffect(Unit) {
@@ -374,13 +356,8 @@ fun SanamAssistantScreen() {
     )
 
     val screenBg = Brush.verticalGradient(
-        colors = listOf(
-            Color(0xFF0A071E),
-            Color(0xFF070516),
-            Color(0xFF04020C)
-        )
+        colors = listOf(Color(0xFF0A071E), Color(0xFF070516), Color(0xFF04020C))
     )
-
     val neonCyan = Color(0xFF18C8F6)
     val neonPurple = Color(0xFF9B5CF6)
     val goldText = Color(0xFFF5B942)
@@ -398,18 +375,13 @@ fun SanamAssistantScreen() {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // ہیڈر بار
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = { showMenuDialog = true }) {
-                    Icon(
-                        imageVector = Icons.Rounded.Menu,
-                        contentDescription = "Menu",
-                        tint = Color(0xFFE2E8F0)
-                    )
+                    Icon(Icons.Rounded.Menu, contentDescription = "Menu", tint = Color(0xFFE2E8F0))
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -451,28 +423,18 @@ fun SanamAssistantScreen() {
                 }
 
                 IconButton(onClick = { showSettingsDialog = true }) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Settings",
-                        tint = Color(0xFFE2E8F0)
-                    )
+                    Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = Color(0xFFE2E8F0))
                 }
             }
 
-            // مرکزی اوتار
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.size(275.dp)
-            ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(275.dp)) {
                 Box(
                     modifier = Modifier
                         .size(266.dp)
                         .scale(ringScale)
                         .border(
                             width = 2.5.dp,
-                            brush = Brush.sweepGradient(
-                                colors = listOf(neonCyan, neonPurple, neonCyan)
-                            ),
+                            brush = Brush.sweepGradient(listOf(neonCyan, neonPurple, neonCyan)),
                             shape = CircleShape
                         )
                 )
@@ -506,7 +468,6 @@ fun SanamAssistantScreen() {
                 }
             }
 
-            // عنوان اور جواب/اسٹیٹس ٹیکسٹ
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = "$activeAssistantName Sajid AI",
@@ -525,7 +486,6 @@ fun SanamAssistantScreen() {
                 )
             }
 
-            // وائس / سنی گئی بات کی پٹی
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -552,7 +512,6 @@ fun SanamAssistantScreen() {
                 )
             }
 
-            // نیچے کنٹرول بٹنز
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -569,11 +528,7 @@ fun SanamAssistantScreen() {
                         .clickable { showMenuDialog = true },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Email,
-                        contentDescription = "Assistant Info",
-                        tint = Color(0xFFE2E8F0)
-                    )
+                    Icon(Icons.Rounded.Email, contentDescription = "Assistant Info", tint = Color(0xFFE2E8F0))
                 }
 
                 Button(
@@ -588,11 +543,7 @@ fun SanamAssistantScreen() {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(neonPurple, neonCyan)
-                                )
-                            ),
+                            .background(Brush.horizontalGradient(listOf(neonPurple, neonCyan))),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -621,11 +572,7 @@ fun SanamAssistantScreen() {
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Notifications,
-                        contentDescription = "Stop Speech",
-                        tint = Color(0xFFE2E8F0)
-                    )
+                    Icon(Icons.Rounded.Notifications, contentDescription = "Stop Speech", tint = Color(0xFFE2E8F0))
                 }
             }
         }
@@ -640,251 +587,200 @@ fun SanamAssistantScreen() {
             title = { Text("$activeAssistantName Sajid AI — Menu") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "$activeAddressName, yahan se aap auto-listen toggle kar sakte hain.",
-                        fontSize = 13.sp
-                    )
-                    Text(
-                        text = "Accessibility Service: ${if (isAccessibilityConnected) "Connected" else "Not Connected"}",
-                        fontSize = 13.sp
-                    )
-                    Text(
-                        text = "Gemini Key: ${if (brainSettings.hasGeminiKey()) "Configured (${brainSettings.selectedModelId})" else "Not Set"}",
-                        fontSize = 13.sp
-                    )
+                    Text("$activeAddressName, yahan se aap auto-listen toggle kar sakte hain.", fontSize = 13.sp)
+                    Text("Accessibility: ${if (isAccessibilityConnected) "Connected" else "Not Connected"}", fontSize = 13.sp)
+                    Text("Gemini: ${if (brainSettings.hasGeminiKey()) "Ready (${brainSettings.selectedModelId})" else "Key Not Set"}", fontSize = 13.sp)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Auto-Restart Mic", fontSize = 14.sp)
-                        Switch(
-                            checked = autoListenEnabled,
-                            onCheckedChange = { enabled -> setAutoMode(enabled) }
-                        )
+                        Switch(checked = autoListenEnabled, onCheckedChange = { setAutoMode(it) })
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showMenuDialog = false }) {
-                    Text("Close", color = neonCyan)
-                }
+                TextButton(onClick = { showMenuDialog = false }) { Text("Close", color = neonCyan) }
             }
         )
     }
 
     if (showSettingsDialog) {
-        BrainAndVoiceSettingsDialog(
-            currentSettings = brainSettings,
-            selectedLanguageTag = selectedLanguageTag,
-            hasMicPermission = hasMicPermission,
-            isAccessibilityConnected = isAccessibilityConnected,
-            onLanguageSelected = { selectedLanguageTag = it },
-            onSaveSettings = { updatedState ->
-                brainPrefs.saveAllSettings(updatedState)
-                coroutineScope.launch {
-                    val newAddr = updatedState.persona.userAddressName.ifBlank { ADDRESS_PHRASE }
-                    val newAi = updatedState.persona.assistantName.ifBlank { "Sanam" }
-                    replyText = "$newAddr, $newAi ki brain settings save ho gayi hain."
-                }
-                showSettingsDialog = false
-            },
-            onOpenAccessibilitySettings = {
-                val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(intent)
-            },
-            onOpenAppInfoSettings = {
-                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                    data = Uri.fromParts("package", context.packageName, null)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(intent)
-            },
-            onDismiss = { showSettingsDialog = false }
-        )
-    }
-}
+        var geminiKey by remember { mutableStateOf(brainSettings.geminiApiKey) }
+        var selectedModelId by remember { mutableStateOf(brainSettings.selectedModelId) }
+        var userAddressName by remember { mutableStateOf(brainSettings.persona.userAddressName) }
+        var assistantName by remember { mutableStateOf(brainSettings.persona.assistantName) }
+        var assistantPersonality by remember { mutableStateOf(brainSettings.persona.assistantPersonality) }
+        var userBehaviorRule by remember { mutableStateOf(brainSettings.persona.userBehaviorRule) }
+        var customActionsSummary by remember { mutableStateOf(brainSettings.actionGuide.customActionsSummary) }
+        var extraActionNotes by remember { mutableStateOf(brainSettings.actionGuide.extraNotes) }
+        var elevenEnabled by remember { mutableStateOf(brainSettings.elevenLabs.enabled) }
+        var elevenApiKey by remember { mutableStateOf(brainSettings.elevenLabs.apiKey) }
+        var elevenVoiceId by remember { mutableStateOf(brainSettings.elevenLabs.voiceId) }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun BrainAndVoiceSettingsDialog(
-    currentSettings: BrainSettingsState,
-    selectedLanguageTag: String,
-    hasMicPermission: Boolean,
-    isAccessibilityConnected: Boolean,
-    onLanguageSelected: (String) -> Unit,
-    onSaveSettings: (BrainSettingsState) -> Unit,
-    onOpenAccessibilitySettings: () -> Unit,
-    onOpenAppInfoSettings: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val goldText = Color(0xFFF5B942)
-    val neonCyan = Color(0xFF18C8F6)
-
-    var geminiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.geminiApiKey) }
-    var selectedModelId by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.selectedModelId) }
-    var userAddressName by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.persona.userAddressName) }
-    var assistantName by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.persona.assistantName) }
-    var assistantPersonality by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.persona.assistantPersonality) }
-    var userBehaviorRule by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.persona.userBehaviorRule) }
-    var customActionsSummary by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.actionGuide.customActionsSummary) }
-    var extraActionNotes by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.actionGuide.extraNotes) }
-    var elevenEnabled by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.elevenLabs.enabled) }
-    var elevenApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.elevenLabs.apiKey) }
-    var elevenVoiceId by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.elevenLabs.voiceId) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF110C2A),
-        titleContentColor = goldText,
-        textContentColor = Color(0xFFE2E8F0),
-        title = { Text("Sanam Brain & Voice Settings") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Mic: ${if (hasMicPermission) "Granted" else "Not Granted"} | Accessibility: ${if (isAccessibilityConnected) "Enabled" else "Disabled"}",
-                    fontSize = 12.sp,
-                    color = Color(0xFF94A3B8)
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = selectedLanguageTag == "ur-PK",
-                        onClick = { onLanguageSelected("ur-PK") },
-                        label = { Text("Urdu (ur-PK)") }
+        AlertDialog(
+            onDismissRequest = { showSettingsDialog = false },
+            containerColor = Color(0xFF110C2A),
+            titleContentColor = goldText,
+            textContentColor = Color(0xFFE2E8F0),
+            title = { Text("Sanam Brain & Voice Settings") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Mic: ${if (hasMicPermission) "Granted" else "Not Granted"} | Accessibility: ${if (isAccessibilityConnected) "Enabled" else "Disabled"}",
+                        fontSize = 12.sp,
+                        color = Color(0xFF94A3B8)
                     )
-                    FilterChip(
-                        selected = selectedLanguageTag == "en-US",
-                        onClick = { onLanguageSelected("en-US") },
-                        label = { Text("English") }
-                    )
-                }
 
-                OutlinedTextField(
-                    value = geminiKey,
-                    onValueChange = { geminiKey = it },
-                    label = { Text("Gemini API Key") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Text("Gemini Model", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = goldText)
-                GeminiModelCatalog.availableModels.forEach { model ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { selectedModelId = model.id },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = selectedModelId == model.id,
-                            onClick = { selectedModelId = model.id }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = selectedLanguageTag == "ur-PK",
+                            onClick = { selectedLanguageTag = "ur-PK" },
+                            label = { Text("Urdu (ur-PK)") }
                         )
-                        Column {
-                            Text(model.displayName, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text(model.description, fontSize = 11.sp, color = Color(0xFF94A3B8))
+                        FilterChip(
+                            selected = selectedLanguageTag == "en-US",
+                            onClick = { selectedLanguageTag = "en-US" },
+                            label = { Text("English") }
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = geminiKey,
+                        onValueChange = { geminiKey = it },
+                        label = { Text("Gemini API Key") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Text("Gemini Model", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = goldText)
+                    for (model in GeminiModelCatalog.availableModels) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { selectedModelId = model.id },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = selectedModelId == model.id,
+                                onClick = { selectedModelId = model.id }
+                            )
+                            Column {
+                                Text(model.displayName, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(model.description, fontSize = 11.sp, color = Color(0xFF94A3B8))
+                            }
                         }
                     }
-                }
 
-                OutlinedTextField(
-                    value = userAddressName,
-                    onValueChange = { userAddressName = it },
-                    label = { Text("Aap ko kis naam se pukara jaye") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = assistantName,
-                    onValueChange = { assistantName = it },
-                    label = { Text("AI Assistant ka naam") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = assistantPersonality,
-                    onValueChange = { assistantPersonality = it },
-                    label = { Text("AI ki Shakhsiyat (Personality)") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = userBehaviorRule,
-                    onValueChange = { userBehaviorRule = it },
-                    label = { Text("Aap ke sath rawaiye ki hidayat") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = customActionsSummary,
-                    onValueChange = { customActionsSummary = it },
-                    label = { Text("Dynamic Actions / Triggers Guide") },
-                    minLines = 3,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = extraActionNotes,
-                    onValueChange = { extraActionNotes = it },
-                    label = { Text("Extra Action / Context Notes") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Enable ElevenLabs TTS", fontSize = 13.sp)
-                    Switch(
-                        checked = elevenEnabled,
-                        onCheckedChange = { elevenEnabled = it }
-                    )
-                }
-
-                if (elevenEnabled) {
                     OutlinedTextField(
-                        value = elevenApiKey,
-                        onValueChange = { elevenApiKey = it },
-                        label = { Text("ElevenLabs API Key") },
+                        value = userAddressName,
+                        onValueChange = { userAddressName = it },
+                        label = { Text("Aap ko kis naam se pukara jaye") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+
                     OutlinedTextField(
-                        value = elevenVoiceId,
-                        onValueChange = { elevenVoiceId = it },
-                        label = { Text("ElevenLabs Voice ID") },
+                        value = assistantName,
+                        onValueChange = { assistantName = it },
+                        label = { Text("AI Assistant ka naam") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                }
 
-                TextButton(onClick = onOpenAccessibilitySettings) {
-                    Text("Open Accessibility Settings", color = neonCyan)
+                    OutlinedTextField(
+                        value = assistantPersonality,
+                        onValueChange = { assistantPersonality = it },
+                        label = { Text("AI ki Shakhsiyat (Personality)") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = userBehaviorRule,
+                        onValueChange = { userBehaviorRule = it },
+                        label = { Text("Aap ke sath rawaiye ki hidayat") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = customActionsSummary,
+                        onValueChange = { customActionsSummary = it },
+                        label = { Text("Dynamic Actions / Triggers Guide") },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = extraActionNotes,
+                        onValueChange = { extraActionNotes = it },
+                        label = { Text("Extra Action / Context Notes") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Enable ElevenLabs TTS", fontSize = 13.sp)
+                        Switch(checked = elevenEnabled, onCheckedChange = { elevenEnabled = it })
+                    }
+
+                    if (elevenEnabled) {
+                        OutlinedTextField(
+                            value = elevenApiKey,
+                            onValueChange = { elevenApiKey = it },
+                            label = { Text("ElevenLabs API Key") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = elevenVoiceId,
+                            onValueChange = { elevenVoiceId = it },
+                            label = { Text("ElevenLabs Voice ID") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    TextButton(
+                        onClick = {
+                            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        }
+                    ) {
+                        Text("Open Accessibility Settings", color = neonCyan)
+                    }
+
+                    TextButton(
+                        onClick = {
+                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", context.packageName, null)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        }
+                    ) {
+                        Text("Open App Info Settings", color = neonCyan)
+                    }
                 }
-                TextButton(onClick = onOpenAppInfoSettings) {
-                    Text("Open App Info Settings", color = neonCyan)
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    onSaveSettings(
-                        BrainSettingsState(
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val updatedState = BrainSettingsState(
                             geminiApiKey = geminiKey.trim(),
                             selectedModelId = selectedModelId,
                             persona = SanamPersonaConfig(
@@ -896,7 +792,7 @@ private fun BrainAndVoiceSettingsDialog(
                             elevenLabs = ElevenLabsVoiceConfig(
                                 apiKey = elevenApiKey.trim(),
                                 voiceId = elevenVoiceId.trim(),
-                                modelId = currentSettings.elevenLabs.modelId,
+                                modelId = brainSettings.elevenLabs.modelId,
                                 enabled = elevenEnabled
                             ),
                             actionGuide = DynamicActionGuide(
@@ -904,16 +800,21 @@ private fun BrainAndVoiceSettingsDialog(
                                 extraNotes = extraActionNotes.trim()
                             )
                         )
-                    )
+                        brainPrefs.saveAllSettings(updatedState)
+                        val newAddr = updatedState.persona.userAddressName.ifBlank { ADDRESS_PHRASE }
+                        val newAi = updatedState.persona.assistantName.ifBlank { "Sanam" }
+                        replyText = "$newAddr, $newAi ki brain settings save ho gayi hain."
+                        showSettingsDialog = false
+                    }
+                ) {
+                    Text("Save Brain", color = neonCyan)
                 }
-            ) {
-                Text("Save Brain", color = neonCyan)
+            },
+            dismissButton = {
+                TextButton(onClick = { showSettingsDialog = false }) {
+                    Text("Cancel", color = Color(0xFF94A3B8))
+                }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = Color(0xFF94A3B8))
-            }
-        }
-    )
+        )
+    }
 }
