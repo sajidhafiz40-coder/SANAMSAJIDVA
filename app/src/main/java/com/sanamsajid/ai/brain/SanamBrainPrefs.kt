@@ -43,7 +43,7 @@ class SanamBrainPrefs(context: Context) {
 
         val geminiKey = prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty().trim()
         val rawModelId = prefs.getString(KEY_SELECTED_MODEL_ID, defaultModelId).orEmpty().trim()
-        val selectedModelId = GeminiModelCatalog.findById(rawModelId).id
+        val selectedModelId = GeminiModelCatalog.resolveModelId(rawModelId)
 
         val persona = SanamPersonaConfig(
             userAddressName = prefs.getString(KEY_USER_ADDRESS_NAME, defaultPersona.userAddressName)
@@ -80,7 +80,7 @@ class SanamBrainPrefs(context: Context) {
     }
 
     fun saveAllSettings(state: BrainSettingsState) {
-        val normalizedModel = GeminiModelCatalog.findById(state.selectedModelId).id
+        val normalizedModel = GeminiModelCatalog.resolveModelId(state.selectedModelId)
         val normalizedPersona = state.persona.copy(
             userAddressName = state.persona.userAddressName.trim().ifBlank { "Mere Sajid" },
             assistantName = state.persona.assistantName.trim().ifBlank { "Sanam" },
