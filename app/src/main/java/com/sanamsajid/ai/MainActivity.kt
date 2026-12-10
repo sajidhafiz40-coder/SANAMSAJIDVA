@@ -62,6 +62,7 @@ import java.io.File
 
 private const val GREETING_TEXT = "Assalam-o-Alaikum Sajid, aap ki Sanam hazir hai."
 private const val ADDRESS_PHRASE = "Mere Sajid"
+private const val GEMINI_API_KEY_DASHBOARD_URL = "https://aistudio.google.com/app/apikey"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -133,6 +134,16 @@ fun SanamAssistantScreen() {
         } finally {
             mediaPlayerHolder[0] = null
             isPlayingElevenAudio = false
+        }
+    }
+
+    fun openExternalUrl(url: String) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
         }
     }
 
@@ -609,6 +620,15 @@ fun SanamAssistantScreen() {
     if (showSettingsDialog) {
         var geminiKey by remember { mutableStateOf(brainSettings.geminiApiKey) }
         var selectedModelId by remember { mutableStateOf(brainSettings.selectedModelId) }
+        var customModelInput by remember {
+            mutableStateOf(
+                if (GeminiModelCatalog.availableModels.none { it.id.equals(brainSettings.selectedModelId, ignoreCase = true) }) {
+                    brainSettings.selectedModelId
+                } else {
+                    ""
+                }
+            )
+        }
         var userAddressName by remember { mutableStateOf(brainSettings.persona.userAddressName) }
         var assistantName by remember { mutableStateOf(brainSettings.persona.assistantName) }
         var assistantPersonality by remember { mutableStateOf(brainSettings.persona.assistantPersonality) }
@@ -660,17 +680,36 @@ fun SanamAssistantScreen() {
                         modifier = Modifier.fillMaxWidth()
                     )
 
+                    TextButton(
+                        onClick = { openExternalUrl(GEMINI_API_KEY_DASHBOARD_URL) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Google Gemini API Key Dashboard (Google AI Studio)",
+                            color = neonCyan,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Start,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     Text("Gemini Model", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = goldText)
                     for (model in GeminiModelCatalog.availableModels) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { selectedModelId = model.id },
+                                .clickable {
+                                    selectedModelId = model.id
+                                    customModelInput = ""
+                                },
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
-                                selected = selectedModelId == model.id,
-                                onClick = { selectedModelId = model.id }
+                                selected = customModelInput.isBlank() && selectedModelId == model.id,
+                                onClick = {
+                                    selectedModelId = model.id
+                                    customModelInput = ""
+                                }
                             )
                             Column {
                                 Text(model.displayName, fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -678,6 +717,19 @@ fun SanamAssistantScreen() {
                             }
                         }
                     }
+
+                    OutlinedTextField(
+                        value = customModelInput,
+                        onValueChange = {
+                            customModelInput = it
+                            if (it.isNotBlank()) {
+                                selectedModelId = it.trim()
+                            }
+                        },
+                        label = { Text("Custom Model ID (agar list mein na ho)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
                     OutlinedTextField(
                         value = userAddressName,
@@ -780,9 +832,10 @@ fun SanamAssistantScreen() {
             confirmButton = {
                 TextButton(
                     onClick = {
+                        val effectiveModelId = customModelInput.trim().ifBlank { selectedModelId }
                         val updatedState = BrainSettingsState(
                             geminiApiKey = geminiKey.trim(),
-                            selectedModelId = selectedModelId,
+                            selectedModelId = effectiveModelId,
                             persona = SanamPersonaConfig(
                                 userAddressName = userAddressName.trim().ifBlank { ADDRESS_PHRASE },
                                 assistantName = assistantName.trim().ifBlank { "Sanam" },
