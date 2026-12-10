@@ -38,7 +38,7 @@ class SanamGeminiEngine(
             )
         }
 
-        val modelId = GeminiModelCatalog.findById(settings.selectedModelId).id
+        val modelId = GeminiModelCatalog.resolveModelId(settings.selectedModelId)
         val systemPrompt = buildSystemPrompt(settings)
         val userPrompt = buildUserPrompt(cleanedInput)
 
