@@ -3,6 +3,7 @@ package com.sanamsajid.ai
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -17,8 +18,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Menu
@@ -26,6 +29,7 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,8 +47,20 @@ import androidx.core.content.ContextCompat
 import com.sanamsajid.ai.accessibility.SanamAccessibilityService
 import com.sanamsajid.ai.apps.AppCommandParser
 import com.sanamsajid.ai.apps.AppController
+import com.sanamsajid.ai.brain.BrainSettingsState
+import com.sanamsajid.ai.brain.DynamicActionGuide
+import com.sanamsajid.ai.brain.ElevenLabsVoiceConfig
+import com.sanamsajid.ai.brain.GeminiModelCatalog
+import com.sanamsajid.ai.brain.SanamActionBridge
+import com.sanamsajid.ai.brain.SanamActionType
+import com.sanamsajid.ai.brain.SanamBrainDecision
+import com.sanamsajid.ai.brain.SanamBrainPrefs
+import com.sanamsajid.ai.brain.SanamGeminiEngine
+import com.sanamsajid.ai.brain.SanamPersonaConfig
 import com.sanamsajid.ai.voice.SanamSpeaker
 import com.sanamsajid.ai.voice.VoiceController
+import kotlinx.coroutines.launch
+import java.io.File
 
 private const val GREETING_TEXT = "Assalam-o-Alaikum Sajid, aap ki Sanam hazir hai."
 private const val ADDRESS_PHRASE = "Mere Sajid"
@@ -69,6 +85,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun SanamAssistantScreen() {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
 
     var selectedLanguageTag by remember { mutableStateOf("ur-PK") }
     var autoListenEnabled by remember { mutableStateOf(false) }
@@ -80,9 +97,24 @@ fun SanamAssistantScreen() {
     val speaker = remember(context) { SanamSpeaker(context) }
     val commandParser = remember { AppCommandParser() }
 
+    val brainPrefs = remember(context) { SanamBrainPrefs(context) }
+    val geminiEngine = remember(brainPrefs) { SanamGeminiEngine(brainPrefs) }
+    val actionBridge = remember(context, brainPrefs, geminiEngine) {
+        SanamActionBridge(
+            context = context,
+            prefs = brainPrefs,
+            geminiEngine = geminiEngine
+        )
+    }
+
+    val brainSettings by brainPrefs.settingsState.collectAsState()
     val voiceState by voiceController.uiState.collectAsState()
     val listenState by voiceController.listenState.collectAsState()
-    val isSpeaking by speaker.isSpeaking.collectAsState()
+    val isSpeakingByTts by speaker.isSpeaking.collectAsState()
+    var isPlayingElevenAudio by remember { mutableStateOf(false) }
+    var isBrainThinking by remember { mutableStateOf(false) }
+    val isSpeaking = isSpeakingByTts || isPlayingElevenAudio
+
     val isAccessibilityConnected by SanamAccessibilityService.isConnected.collectAsState()
 
     val activeBridge = remember(isAccessibilityConnected) {
@@ -91,6 +123,24 @@ fun SanamAssistantScreen() {
     val appController = remember(context, activeBridge) {
         AppController(context, activeBridge)
     }
+
+    val mediaPlayerRef = remember { mutableStateOf<MediaPlayer?>(null) }
+
+    fun stopElevenAudio() {
+        try {
+            mediaPlayerRef.value?.let { mp ->
+                if (mp.isPlaying) mp.stop()
+                mp.release()
+            }
+        } catch (_: Exception) {
+        } finally {
+            mediaPlayerRef.value = null
+            isPlayingElevenAudio = false
+        }
+    }
+
+    val activeAddressName = brainSettings.persona.userAddressName.ifBlank { ADDRESS_PHRASE }
+    val activeAssistantName = brainSettings.persona.assistantName.ifBlank { "Sanam" }
 
     var replyText by remember { mutableStateOf(GREETING_TEXT) }
     var showMenuDialog by remember { mutableStateOf(false) }
@@ -109,6 +159,7 @@ fun SanamAssistantScreen() {
         hasMicPermission = granted
         if (granted) {
             speaker.stop()
+            stopElevenAudio()
             if (pendingAutoAfterPermission) {
                 pendingAutoAfterPermission = false
                 autoListenEnabled = true
@@ -119,7 +170,7 @@ fun SanamAssistantScreen() {
         } else {
             pendingAutoAfterPermission = false
             autoListenEnabled = false
-            val deniedMsg = "$ADDRESS_PHRASE, awaaz sunne ke liye microphone permission zaroori hai."
+            val deniedMsg = "$activeAddressName, awaaz sunne ke liye microphone permission zaroori hai."
             replyText = deniedMsg
             voiceController.setStatusNote("Microphone permission denied")
         }
@@ -135,26 +186,128 @@ fun SanamAssistantScreen() {
         voiceController.setPausedForSpeech(isSpeaking)
     }
 
-    // فائنل مکمل جملوں کا یک طرفہ بہاؤ تاکہ کوئی کمانڈ دو بار نہ چلے
-    LaunchedEffect(voiceController, appController, commandParser, speaker) {
+    // فائنل مکمل جملوں کا بہاؤ جو اب نئے Gemini دماغ اور ActionBridge سے گزرتا ہے
+    LaunchedEffect(voiceController, actionBridge, appController, commandParser, speaker) {
         voiceController.finalUtterances.collect { heardText ->
             val heard = heardText.trim()
             if (heard.isBlank()) return@collect
 
-            val parsedCommand = commandParser.parse(heard)
-            val commandResult = appController.execute(parsedCommand)
+            isBrainThinking = true
+            voiceController.setStatusNote("$activeAssistantName soch rahi hai...")
 
-            val response = commandResult?.spokenReply
-                ?: "$ADDRESS_PHRASE, aap ne kaha: $heard."
+            try {
+                val listener = object : SanamActionBridge.ActionExecutionListener {
+                    override fun onDecisionReady(decision: SanamBrainDecision) {
+                        if (decision.spokenReply.isNotBlank()) {
+                            replyText = decision.spokenReply
+                        }
+                    }
 
-            replyText = response
+                    override fun onOpenApp(target: String, decision: SanamBrainDecision): Boolean {
+                        val queryText = target.ifBlank { heard }
+                        val parsed = commandParser.parse(queryText)
+                        val result = appController.execute(parsed)
+                        if (result?.spokenReply?.isNotBlank() == true) {
+                            replyText = result.spokenReply
+                        }
+                        if (result?.requestStopAssistant == true) {
+                            autoListenEnabled = false
+                            voiceController.stopListening(keepText = true, disableAutoRestart = true)
+                        }
+                        return result != null
+                    }
 
-            if (commandResult?.requestStopAssistant == true) {
-                autoListenEnabled = false
-                voiceController.stopListening(keepText = true, disableAutoRestart = true)
-                speaker.speak(response, "hi-IN")
-            } else {
-                speaker.speak(response, "hi-IN")
+                    override fun onStopAssistant(decision: SanamBrainDecision) {
+                        autoListenEnabled = false
+                        pendingAutoAfterPermission = false
+                        voiceController.stopListening(keepText = true, disableAutoRestart = true)
+                    }
+
+                    override fun onQuietStandby(decision: SanamBrainDecision) {
+                        speaker.stop()
+                        stopElevenAudio()
+                        voiceController.setStatusNote("Quiet standby")
+                    }
+
+                    override fun onCustomAction(
+                        actionName: String,
+                        target: String,
+                        decision: SanamBrainDecision
+                    ): Boolean {
+                        val combinedQuery = listOf(actionName, target, heard)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" ")
+                        val parsed = commandParser.parse(combinedQuery)
+                        val result = appController.execute(parsed)
+                        if (result?.spokenReply?.isNotBlank() == true) {
+                            replyText = result.spokenReply
+                        }
+                        return result != null
+                    }
+
+                    override fun onSpeakWithLocalTts(text: String, decision: SanamBrainDecision) {
+                        if (text.isNotBlank()) {
+                            replyText = text
+                            speaker.speak(text, "hi-IN")
+                        }
+                    }
+
+                    override fun onPlayAudioFile(audioFile: File, decision: SanamBrainDecision) {
+                        stopElevenAudio()
+                        try {
+                            val player = MediaPlayer().apply {
+                                setDataSource(audioFile.absolutePath)
+                                isPlayingElevenAudio = true
+                                voiceController.setPausedForSpeech(true)
+                                setOnCompletionListener { mp ->
+                                    mp.release()
+                                    if (mediaPlayerRef.value === mp) {
+                                        mediaPlayerRef.value = null
+                                    }
+                                    isPlayingElevenAudio = false
+                                    voiceController.setPausedForSpeech(isSpeakingByTts)
+                                }
+                                setOnErrorListener { mp, _, _ ->
+                                    mp.release()
+                                    if (mediaPlayerRef.value === mp) {
+                                        mediaPlayerRef.value = null
+                                    }
+                                    isPlayingElevenAudio = false
+                                    if (decision.spokenReply.isNotBlank()) {
+                                        speaker.speak(decision.spokenReply, "hi-IN")
+                                    }
+                                    true
+                                }
+                                prepare()
+                                start()
+                            }
+                            mediaPlayerRef.value = player
+                        } catch (_: Exception) {
+                            isPlayingElevenAudio = false
+                            if (decision.spokenReply.isNotBlank()) {
+                                speaker.speak(decision.spokenReply, "hi-IN")
+                            }
+                        }
+                    }
+
+                    override fun onSpeakingStateChanged(isSpeakingNow: Boolean) {
+                        if (!isPlayingElevenAudio && !isSpeakingByTts) {
+                            voiceController.setPausedForSpeech(isSpeakingNow)
+                        }
+                    }
+                }
+
+                val decision = actionBridge.handleUtterance(
+                    userText = heard,
+                    listener = listener
+                )
+
+                if (decision.actionType == SanamActionType.STOP_ASSISTANT) {
+                    autoListenEnabled = false
+                    voiceController.stopListening(keepText = true, disableAutoRestart = true)
+                }
+            } finally {
+                isBrainThinking = false
             }
         }
     }
@@ -167,6 +320,7 @@ fun SanamAssistantScreen() {
 
     DisposableEffect(Unit) {
         onDispose {
+            stopElevenAudio()
             speaker.release()
         }
     }
@@ -179,8 +333,8 @@ fun SanamAssistantScreen() {
             return
         }
         speaker.stop()
+        stopElevenAudio()
         if (hasMicPermission) {
-            // ایک بار کلک کر کے کمانڈ دینے والا صاف سیشن (SINGLE_SHOT)
             voiceController.startListening(languageTag = selectedLanguageTag, muteBeep = true)
         } else {
             pendingAutoAfterPermission = false
@@ -192,6 +346,7 @@ fun SanamAssistantScreen() {
         if (enabled) {
             if (hasMicPermission) {
                 speaker.stop()
+                stopElevenAudio()
                 autoListenEnabled = true
                 voiceController.setAutoRestart(enabled = true, muteBeep = true)
             } else {
@@ -205,7 +360,7 @@ fun SanamAssistantScreen() {
         }
     }
 
-    val isActive = voiceState.isListening || isSpeaking
+    val isActive = voiceState.isListening || isSpeaking || isBrainThinking
 
     val infiniteTransition = rememberInfiniteTransition(label = "avatarPulse")
     val ringScale by infiniteTransition.animateFloat(
@@ -259,7 +414,7 @@ fun SanamAssistantScreen() {
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "Sanam Sajid AI",
+                        text = "$activeAssistantName Sajid AI",
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Bold,
                         color = goldText
@@ -283,9 +438,10 @@ fun SanamAssistantScreen() {
                         Text(
                             text = when {
                                 voiceState.isListening -> "Listening..."
+                                isBrainThinking -> "Thinking..."
                                 isSpeaking -> "Speaking..."
                                 autoListenEnabled -> "Caller Live On"
-                                else -> "Assistant Active"
+                                else -> "Brain Active"
                             },
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
@@ -353,7 +509,7 @@ fun SanamAssistantScreen() {
             // عنوان اور جواب/اسٹیٹس ٹیکسٹ
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    text = "Sanam Sajid AI",
+                    text = "$activeAssistantName Sajid AI",
                     fontSize = 26.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = goldText,
@@ -442,6 +598,7 @@ fun SanamAssistantScreen() {
                         Text(
                             text = when {
                                 voiceState.isListening -> "Listening..."
+                                isBrainThinking -> "Thinking..."
                                 isSpeaking -> "Speaking..."
                                 else -> "Tap to Speak"
                             },
@@ -458,7 +615,10 @@ fun SanamAssistantScreen() {
                         .clip(CircleShape)
                         .background(Color(0xFF120C2E))
                         .border(1.dp, Color(0xFF334155), CircleShape)
-                        .clickable { speaker.stop() },
+                        .clickable {
+                            speaker.stop()
+                            stopElevenAudio()
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -477,15 +637,19 @@ fun SanamAssistantScreen() {
             containerColor = Color(0xFF110C2A),
             titleContentColor = goldText,
             textContentColor = Color(0xFFE2E8F0),
-            title = { Text("Sanam Sajid AI — Menu") },
+            title = { Text("$activeAssistantName Sajid AI — Menu") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "$ADDRESS_PHRASE, yahan se aap auto-listen toggle kar sakte hain.",
+                        text = "$activeAddressName, yahan se aap auto-listen toggle kar sakte hain.",
                         fontSize = 13.sp
                     )
                     Text(
                         text = "Accessibility Service: ${if (isAccessibilityConnected) "Connected" else "Not Connected"}",
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = "Gemini Key: ${if (brainSettings.hasGeminiKey()) "Configured (${brainSettings.selectedModelId})" else "Not Set"}",
                         fontSize = 13.sp
                     )
                     Row(
@@ -510,62 +674,246 @@ fun SanamAssistantScreen() {
     }
 
     if (showSettingsDialog) {
-        AlertDialog(
-            onDismissRequest = { showSettingsDialog = false },
-            containerColor = Color(0xFF110C2A),
-            titleContentColor = goldText,
-            textContentColor = Color(0xFFE2E8F0),
-            title = { Text("Voice & App Settings") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Mic Permission: ${if (hasMicPermission) "Granted" else "Not Granted"}",
-                        fontSize = 13.sp
-                    )
-                    Text(
-                        text = "Accessibility: ${if (isAccessibilityConnected) "Enabled" else "Disabled"}",
-                        fontSize = 13.sp
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = selectedLanguageTag == "ur-PK",
-                            onClick = { selectedLanguageTag = "ur-PK" },
-                            label = { Text("Urdu (ur-PK)") }
-                        )
-                        FilterChip(
-                            selected = selectedLanguageTag == "en-US",
-                            onClick = { selectedLanguageTag = "en-US" },
-                            label = { Text("English") }
-                        )
-                    }
-                    TextButton(
-                        onClick = {
-                            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            context.startActivity(intent)
-                        }
-                    ) {
-                        Text("Open Accessibility Settings", color = neonCyan)
-                    }
-                    TextButton(
-                        onClick = {
-                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                data = Uri.fromParts("package", context.packageName, null)
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            context.startActivity(intent)
-                        }
-                    ) {
-                        Text("Open App Info Settings", color = neonCyan)
-                    }
+        BrainAndVoiceSettingsDialog(
+            currentSettings = brainSettings,
+            selectedLanguageTag = selectedLanguageTag,
+            hasMicPermission = hasMicPermission,
+            isAccessibilityConnected = isAccessibilityConnected,
+            onLanguageSelected = { selectedLanguageTag = it },
+            onSaveSettings = { updatedState ->
+                brainPrefs.saveAllSettings(updatedState)
+                coroutineScope.launch {
+                    val newAddr = updatedState.persona.userAddressName.ifBlank { ADDRESS_PHRASE }
+                    val newAi = updatedState.persona.assistantName.ifBlank { "Sanam" }
+                    replyText = "$newAddr, $newAi ki brain settings save ho gayi hain."
                 }
+                showSettingsDialog = false
             },
-            confirmButton = {
-                TextButton(onClick = { showSettingsDialog = false }) {
-                    Text("Done", color = neonCyan)
+            onOpenAccessibilitySettings = {
+                val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-            }
+                context.startActivity(intent)
+            },
+            onOpenAppInfoSettings = {
+                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", context.packageName, null)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            },
+            onDismiss = { showSettingsDialog = false }
         )
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BrainAndVoiceSettingsDialog(
+    currentSettings: BrainSettingsState,
+    selectedLanguageTag: String,
+    hasMicPermission: Boolean,
+    isAccessibilityConnected: Boolean,
+    onLanguageSelected: (String) -> Unit,
+    onSaveSettings: (BrainSettingsState) -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onOpenAppInfoSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val goldText = Color(0xFFF5B942)
+    val neonCyan = Color(0xFF18C8F6)
+
+    var geminiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.geminiApiKey) }
+    var selectedModelId by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.selectedModelId) }
+    var userAddressName by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.persona.userAddressName) }
+    var assistantName by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.persona.assistantName) }
+    var assistantPersonality by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.persona.assistantPersonality) }
+    var userBehaviorRule by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.persona.userBehaviorRule) }
+    var customActionsSummary by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.actionGuide.customActionsSummary) }
+    var extraActionNotes by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.actionGuide.extraNotes) }
+    var elevenEnabled by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.elevenLabs.enabled) }
+    var elevenApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.elevenLabs.apiKey) }
+    var elevenVoiceId by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.elevenLabs.voiceId) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF110C2A),
+        titleContentColor = goldText,
+        textContentColor = Color(0xFFE2E8F0),
+        title = { Text("Sanam Brain & Voice Settings") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Mic: ${if (hasMicPermission) "Granted" else "Not Granted"} | Accessibility: ${if (isAccessibilityConnected) "Enabled" else "Disabled"}",
+                    fontSize = 12.sp,
+                    color = Color(0xFF94A3B8)
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = selectedLanguageTag == "ur-PK",
+                        onClick = { onLanguageSelected("ur-PK") },
+                        label = { Text("Urdu (ur-PK)") }
+                    )
+                    FilterChip(
+                        selected = selectedLanguageTag == "en-US",
+                        onClick = { onLanguageSelected("en-US") },
+                        label = { Text("English") }
+                    )
+                }
+
+                OutlinedTextField(
+                    value = geminiKey,
+                    onValueChange = { geminiKey = it },
+                    label = { Text("Gemini API Key") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text("Gemini Model", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = goldText)
+                GeminiModelCatalog.availableModels.forEach { model ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedModelId = model.id },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = selectedModelId == model.id,
+                            onClick = { selectedModelId = model.id }
+                        )
+                        Column {
+                            Text(model.displayName, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(model.description, fontSize = 11.sp, color = Color(0xFF94A3B8))
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = userAddressName,
+                    onValueChange = { userAddressName = it },
+                    label = { Text("Aap ko kis naam se pukara jaye") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = assistantName,
+                    onValueChange = { assistantName = it },
+                    label = { Text("AI Assistant ka naam") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = assistantPersonality,
+                    onValueChange = { assistantPersonality = it },
+                    label = { Text("AI ki Shakhsiyat (Personality)") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = userBehaviorRule,
+                    onValueChange = { userBehaviorRule = it },
+                    label = { Text("Aap ke sath rawaiye ki hidayat") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = customActionsSummary,
+                    onValueChange = { customActionsSummary = it },
+                    label = { Text("Dynamic Actions / Triggers Guide") },
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = extraActionNotes,
+                    onValueChange = { extraActionNotes = it },
+                    label = { Text("Extra Action / Context Notes") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Enable ElevenLabs TTS", fontSize = 13.sp)
+                    Switch(
+                        checked = elevenEnabled,
+                        onCheckedChange = { elevenEnabled = it }
+                    )
+                }
+
+                if (elevenEnabled) {
+                    OutlinedTextField(
+                        value = elevenApiKey,
+                        onValueChange = { elevenApiKey = it },
+                        label = { Text("ElevenLabs API Key") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = elevenVoiceId,
+                        onValueChange = { elevenVoiceId = it },
+                        label = { Text("ElevenLabs Voice ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                TextButton(onClick = onOpenAccessibilitySettings) {
+                    Text("Open Accessibility Settings", color = neonCyan)
+                }
+                TextButton(onClick = onOpenAppInfoSettings) {
+                    Text("Open App Info Settings", color = neonCyan)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onSaveSettings(
+                        BrainSettingsState(
+                            geminiApiKey = geminiKey.trim(),
+                            selectedModelId = selectedModelId,
+                            persona = SanamPersonaConfig(
+                                userAddressName = userAddressName.trim().ifBlank { ADDRESS_PHRASE },
+                                assistantName = assistantName.trim().ifBlank { "Sanam" },
+                                assistantPersonality = assistantPersonality.trim(),
+                                userBehaviorRule = userBehaviorRule.trim()
+                            ),
+                            elevenLabs = ElevenLabsVoiceConfig(
+                                apiKey = elevenApiKey.trim(),
+                                voiceId = elevenVoiceId.trim(),
+                                modelId = currentSettings.elevenLabs.modelId,
+                                enabled = elevenEnabled
+                            ),
+                            actionGuide = DynamicActionGuide(
+                                customActionsSummary = customActionsSummary.trim(),
+                                extraNotes = extraActionNotes.trim()
+                            )
+                        )
+                    )
+                }
+            ) {
+                Text("Save Brain", color = neonCyan)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = Color(0xFF94A3B8))
+            }
+        }
+    )
 }
