@@ -27,13 +27,49 @@ object GeminiModelCatalog {
             displayName = "Gemini 2.5 Pro",
             description = "Gehri samajh aur pechida hadayat samajhne ke liye",
             isRecommended = false
+        ),
+        GeminiModelOption(
+            id = "gemini-2.0-flash",
+            displayName = "Gemini 2.0 Flash",
+            description = "Tez jawab aur aam voice guftagu ke liye",
+            isRecommended = false
+        ),
+        GeminiModelOption(
+            id = "gemini-2.0-flash-lite",
+            displayName = "Gemini 2.0 Flash-Lite",
+            description = "Halka aur tez response model",
+            isRecommended = false
+        ),
+        GeminiModelOption(
+            id = "gemini-1.5-flash",
+            displayName = "Gemini 1.5 Flash",
+            description = "Aam guftagu aur mukhtasar jawab ke liye",
+            isRecommended = false
+        ),
+        GeminiModelOption(
+            id = "gemini-1.5-pro",
+            displayName = "Gemini 1.5 Pro",
+            description = "Tafseeli samajh aur gehre jawab ke liye",
+            isRecommended = false
         )
     )
 
+    fun resolveModelId(modelId: String?): String {
+        val cleaned = modelId?.trim().orEmpty()
+        if (cleaned.isBlank()) return availableModels.first().id
+        return availableModels.firstOrNull { it.id.equals(cleaned, ignoreCase = true) }?.id ?: cleaned
+    }
+
     fun findById(modelId: String?): GeminiModelOption {
-        if (modelId.isNullOrBlank()) return availableModels.first()
-        return availableModels.firstOrNull { it.id.equals(modelId, ignoreCase = true) }
-            ?: availableModels.first()
+        val cleaned = modelId?.trim().orEmpty()
+        if (cleaned.isBlank()) return availableModels.first()
+        return availableModels.firstOrNull { it.id.equals(cleaned, ignoreCase = true) }
+            ?: GeminiModelOption(
+                id = cleaned,
+                displayName = cleaned,
+                description = "Custom / Manual Model ID",
+                isRecommended = false
+            )
     }
 }
 
